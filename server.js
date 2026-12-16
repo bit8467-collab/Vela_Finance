@@ -45,8 +45,12 @@ function promoterPackageChangeError(account, packageTier, now = Date.now(), allo
 const app = express();
 app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3000;
+const otpEmailAddress = 'otp@youinvestbyvelafinance.eu';
+const smtpHost = process.env.SMTP_HOST || 'authsmtp.securemail.pro';
 const smtpPort = Number(process.env.SMTP_PORT) || 465;
-const otpMailer = nodemailer.createTransport({ host: process.env.SMTP_HOST || 'authsmtp.securemail.pro', port: smtpPort, secure: smtpPort === 465, auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } });
+const smtpUser = otpEmailAddress;
+const smtpPass = process.env.SMTP_PASS || process.env.SMTP_PASSWORD;
+const otpMailer = nodemailer.createTransport({ host: smtpHost, port: smtpPort, secure: smtpPort === 465, auth: { user: smtpUser, pass: smtpPass } });
 const notificationStreams = new Map();
 const assetPriceStreams = new Set();
 let assetPriceStreamTimer = null;
@@ -692,10 +696,10 @@ function generateEmailOtp() {
 }
 
 async function sendOtpEmail(to, code, purpose, language) {
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
+  const user = smtpUser;
+  const pass = smtpPass;
   const recipient = normalizeEmail(to);
-  if (!user || !pass) throw new Error("SMTP_USER and SMTP_PASS must be configured.");
+  if (!pass) throw new Error("SMTP_PASS or SMTP_PASSWORD must be configured for otp@youinvestbyvelafinance.eu.");
   if (!recipient) throw new Error("OTP recipient is not a valid email address.");
   const locale = String(language || "en").toLowerCase().split(/[-_]/)[0];
   const messages = {
@@ -713,7 +717,7 @@ async function sendOtpEmail(to, code, purpose, language) {
   const introduction = copy.before + action + copy.after;
   const details = copy.expires + " " + copy.ignore;
   await otpMailer.sendMail({
-    from: process.env.SMTP_FROM || '"Vela Finance" <' + user + '>',
+    from: '"Vela Finance" <' + otpEmailAddress + '>',
     to: recipient,
     subject: code + " · " + copy.subject,
     text: introduction + String.fromCharCode(10) + String.fromCharCode(10) + copy.heading + ": " + code + String.fromCharCode(10) + details,
