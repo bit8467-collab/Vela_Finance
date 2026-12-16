@@ -429,6 +429,13 @@
           <p class="page-intro">Download a JSON copy of every database table and its schema. It includes sensitive account data; store the file securely.</p>
           <button class="primary-button" id="admin-backup-download" type="button">Download full backup</button>
           <div class="admin-users-backup-import">
+            <label for="admin-full-backup-file">Upload a complete database backup (JSON)</label>
+            <input id="admin-full-backup-file" type="file" accept=".json,application/json">
+            <button class="outline-button" id="admin-full-backup-restore" type="button">Restore database backup</button>
+            <p>This replaces all current database tables and records with the selected backup. Export a current backup first; this cannot be undone.</p>
+            <p id="admin-full-backup-status" role="status" aria-live="polite"></p>
+          </div>
+          <div class="admin-users-backup-import">
             <label for="admin-users-backup-file">Import the six-user backup (JSON)</label>
             <input id="admin-users-backup-file" type="file" accept=".json,application/json">
             <button class="outline-button" id="admin-users-backup-import" type="button">Import six users</button>

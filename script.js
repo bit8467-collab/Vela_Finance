@@ -3378,6 +3378,24 @@ $('admin-users-backup-import')?.addEventListener('click',async()=>{
   }catch(error){if(status)status.textContent=error.message||'Import failed.'}
   finally{button.disabled=false}
 });
+$('admin-full-backup-restore')?.addEventListener('click',async()=>{
+  const button=$('admin-full-backup-restore'),file=$('admin-full-backup-file')?.files?.[0],status=$('admin-full-backup-status');
+  if(!adminToken||!adminUserCanManage){if(status)status.textContent='Administrator access required.';return}
+  if(!file){if(status)status.textContent='Choose a complete JSON backup first.';return}
+  button.disabled=true;if(status)status.textContent='Validating the full backup…';
+  try{
+    const backup=JSON.parse(await file.text());
+    if(backup?.format!=='ginzeh-full-backup-v1'||!backup.tables||typeof backup.tables!=='object'||Array.isArray(backup.tables)||!Array.isArray(backup.schema))throw new Error('This is not a supported complete platform backup.');
+    if(!confirm('This will permanently replace every database table and record with the selected backup. Continue?'))return;
+    if(prompt('Type RIPRISTINA to confirm the complete database replacement.')!=='RIPRISTINA'){if(status)status.textContent='Restore cancelled.';return}
+    if(status)status.textContent='Restoring all database tables…';
+    const response=await fetch('/api/admin/backup/import-full',{method:'POST',headers:{'content-type':'application/json','x-admin-token':adminToken},body:JSON.stringify(backup),cache:'no-store'});
+    const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'Full backup restore failed.');
+    if(status)status.textContent='Full backup restored ('+result.tables+' tables, '+result.rows+' records). Reloading…';
+    setTimeout(()=>location.reload(),1800);
+  }catch(error){if(status)status.textContent=error.message||'Full backup restore failed.'}
+  finally{button.disabled=false}
+});
 const autoBackupKey='ginzeh-admin-backup-last-date';
 let autoBackupBusy=false;
 async function checkDailyDeviceBackup(){

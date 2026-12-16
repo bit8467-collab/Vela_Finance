@@ -136,6 +136,7 @@ const env = {
   }
 };
 
+app.use('/api/admin/backup/import-full', express.json({ limit: '100mb' }));
 app.use(express.json({ limit: '1mb' }));
 
 // PWA endpoints are embedded here so the Render deployment remains exactly five files.
@@ -1594,6 +1595,7 @@ const workerHandler = {
       if (method === "POST" && pathName === "/api/admin/antifraud/clear") return await clearAntifraudHistory(request, env);
       if (method === "GET" && pathName === "/api/admin/backup/export") return await adminDatabaseBackup(request, env);
       if (method === "POST" && pathName === "/api/admin/backup/import-users") return await adminImportUsersBackup(request, env);
+      if (method === "POST" && pathName === "/api/admin/backup/import-full") return await adminFullBackupRestore(request, env);
       if (method === "GET" && pathName === "/api/admin/transactions") return await adminTransactions(request, env);
       if (method === "GET" && pathName === "/api/admin/ledger") return await adminGlobalLedger(request, env);
       if (method === "POST" && pathName === "/api/admin/ledger/delete") return await adminDeleteLedgerEntry(request, env);
@@ -3503,6 +3505,87 @@ async function listPasswordResetRequests(request, env) {
   return Response.json({ requests });
 }
 
+async function adminFullBackupRestore(request, env) {
+  const actor = await privilegedAdminActor(request, env);
+  if (!actor) return Response.json({ error: "Accesso amministratore richiesto." }, { status: 403 });
+  const backup = await request.json().catch(() => null);
+  const tables = backup?.tables, schema = backup?.schema;
+  if (backup?.format !== 'ginzeh-full-backup-v1' || !tables || typeof tables !== 'object' || Array.isArray(tables) || !Array.isArray(schema)) return bad('Il file non è un backup completo del database supportato.');
+  const allowedTypes = new Set(['table', 'index', 'trigger', 'view']);
+  const objects = new Map();
+  for (const item of schema) {
+    if (!item || !allowedTypes.has(item.type) || typeof item.name !== 'string' || !item.name || typeof item.sql !== 'string') return bad('Schema del backup non valido.');
+    const expectedSqlType = item.type === 'table' ? '(?:VIRTUAL\\s+)?TABLE' : item.type === 'index' ? '(?:UNIQUE\\s+)?INDEX' : item.type.toUpperCase();
+    if (!new RegExp('^\\s*CREATE\\s+' + expectedSqlType + '\\b', 'i').test(item.sql)) return bad('Schema del backup non valido.');
+    const key = item.type + ':' + item.name;
+    if (objects.has(key)) return bad('Schema del backup duplicato.');
+    objects.set(key, item);
+  }
+  const tableObjects = schema.filter(item => item.type === 'table');
+  const tableNames = new Set(tableObjects.map(item => item.name));
+  const backupNames = Object.keys(tables);
+  if (tableNames.size !== backupNames.length || backupNames.some(name => !tableNames.has(name))) return bad('Le tabelle e lo schema del backup non corrispondono.');
+  const quote = value => '"' + String(value).replaceAll('"', '""') + '"';
+  const restoredRows = [];
+  for (const name of backupNames) {
+    const records = tables[name];
+    if (!Array.isArray(records)) return bad('Tabella del backup non valida: ' + name);
+    let columns = null;
+    for (const row of records) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return bad('Record del backup non valido: ' + name);
+      const keys = Object.keys(row);
+      if (!keys.length || (columns && (keys.length !== columns.length || keys.some((key, index) => key !== columns[index])))) return bad('Colonne incoerenti nella tabella: ' + name);
+      columns ||= keys;
+    }
+    restoredRows.push({ name, records, columns: columns || [] });
+  }
+  const current = (await env.DB.prepare("SELECT type, name FROM sqlite_master WHERE type IN ('table','index','trigger','view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name").all()).results || [];
+  const schemaStatements = [{ sql: 'PRAGMA defer_foreign_keys = ON', args: [] }];
+  for (const type of ['trigger', 'index', 'view', 'table']) {
+    for (const item of current.filter(entry => entry.type === type)) schemaStatements.push({ sql: 'DROP ' + type.toUpperCase() + ' IF EXISTS ' + quote(item.name), args: [] });
+  }
+  for (const item of tableObjects) schemaStatements.push({ sql: item.sql, args: [] });
+  const tx = await db.transaction('write');
+  try {
+    await tx.batch(schemaStatements);
+    const batchLimit = 500;
+    for (const table of restoredRows) {
+      if (!table.columns.length) continue;
+      const columns = table.columns.map(quote).join(', '), marks = table.columns.map(() => '?').join(', ');
+      const sql = 'INSERT INTO ' + quote(table.name) + ' (' + columns + ') VALUES (' + marks + ')';
+      let batch = [];
+      for (const row of table.records) {
+        const args = table.columns.map(key => {
+          const value = row[key];
+          if (value && typeof value === 'object' && !Array.isArray(value)) {
+            if (value.type === 'Buffer' && Array.isArray(value.data)) return Uint8Array.from(value.data);
+            if (value.type === 'Uint8Array' && Array.isArray(value.data)) return Uint8Array.from(value.data);
+            if (value.type === 'Uint8Array' && typeof value.base64 === 'string') return Uint8Array.from(Buffer.from(value.base64, 'base64'));
+            if (Object.keys(value).length === 0) return new Uint8Array(0);
+            const numericKeys = Object.keys(value).sort((a, b) => Number(a) - Number(b));
+            if (numericKeys.length && numericKeys.every((key, index) => key === String(index))) return Uint8Array.from(numericKeys.map(key => Number(value[key])));
+            throw new Error('Valore binario o campo non supportato nella tabella: ' + table.name);
+          }
+          if (typeof value === 'boolean') return value ? 1 : 0;
+          if (value === null || ['string', 'number'].includes(typeof value)) return value;
+          throw new Error('Valore non valido nella tabella: ' + table.name);
+        });
+        batch.push({ sql, args });
+        if (batch.length >= batchLimit) { await tx.batch(batch); batch = []; }
+      }
+      if (batch.length) await tx.batch(batch);
+    }
+    const remainingSchema = schema.filter(item => item.type !== 'table').map(item => ({ sql: item.sql, args: [] }));
+    for (let i = 0; i < remainingSchema.length; i += batchLimit) await tx.batch(remainingSchema.slice(i, i + batchLimit));
+    await tx.commit();
+  } catch (error) {
+    try { await tx.rollback(); } catch {}
+    throw error;
+  }
+  const rows = restoredRows.reduce((total, table) => total + table.records.length, 0);
+  return Response.json({ ok: true, tables: tableObjects.length, rows });
+}
+
 async function adminImportUsersBackup(request, env) {
   const actor = await privilegedAdminActor(request, env);
   if (!actor) return Response.json({ error: "Accesso amministratore richiesto." }, { status: 403 });
@@ -3561,7 +3644,13 @@ async function adminDatabaseBackup(request, env) {
   }
   const createdAt = new Date().toISOString();
   const filename = 'ginzeh-backup-' + createdAt.replace(/[:.]/g, '-') + '.json';
-  return new Response(JSON.stringify({ format: 'ginzeh-full-backup-v1', createdAt, tables, schema: objects }), {
+  const serialized = JSON.stringify({ format: 'ginzeh-full-backup-v1', createdAt, tables, schema: objects }, (_key, value) => {
+    if (value && value.type === 'Buffer' && Array.isArray(value.data)) return { type: 'Uint8Array', base64: Buffer.from(value.data).toString('base64') };
+    if (value instanceof ArrayBuffer) return { type: 'Uint8Array', base64: Buffer.from(value).toString('base64') };
+    if (ArrayBuffer.isView(value) && !(value instanceof DataView)) return { type: 'Uint8Array', base64: Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64') };
+    return value;
+  });
+  return new Response(serialized, {
     headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': 'attachment; filename="' + filename + '"' }
   });
 }
