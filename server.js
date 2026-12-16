@@ -4710,20 +4710,10 @@ async function createWalletChangeOtpRequest(env, user, wallets, language) {
   const pending = await env.DB.prepare("SELECT action FROM sensitive_action_verifications WHERE user_id = ? AND consumed_at IS NULL").bind(user.id).first();
   if (pending) return Response.json({ error: "È già presente una richiesta wallet in corso. Completa quella in corso prima di inviarne un'altra." }, { status: 409 });
   const now = Date.now();
-  const otp = generateEmailOtp();
-  const salt = genSalt();
-  const otpHash = await hash(otp, salt);
-  const expiresAt = now + 15 * 60 * 1000;
-  const created = await env.DB.prepare("INSERT INTO sensitive_action_verifications (user_id, action, payload_json, requested_at, otp_hash, otp_salt, otp_expires_at, otp_attempts, issued_at, issued_by, consumed_at) SELECT ?, 'wallet-change', ?, ?, ?, ?, ?, 0, ?, NULL, NULL WHERE NOT EXISTS (SELECT 1 FROM sensitive_action_verifications WHERE user_id = ? AND consumed_at IS NULL) AND NOT EXISTS (SELECT 1 FROM wallet_change_requests WHERE user_id = ? AND status = 'pending') ON CONFLICT(user_id) DO UPDATE SET action = excluded.action, payload_json = excluded.payload_json, requested_at = excluded.requested_at, otp_hash = excluded.otp_hash, otp_salt = excluded.otp_salt, otp_expires_at = excluded.otp_expires_at, otp_attempts = 0, issued_at = excluded.issued_at, issued_by = NULL, consumed_at = NULL").bind(user.id, JSON.stringify({ wallets: requestedWallets, changes }), now, otpHash, salt, expiresAt, now, user.id, user.id).run();
+  const created = await env.DB.prepare("INSERT INTO sensitive_action_verifications (user_id, action, payload_json, requested_at, otp_hash, otp_salt, otp_expires_at, otp_attempts, issued_at, issued_by, consumed_at) SELECT ?, 'wallet-change', ?, ?, NULL, NULL, NULL, 0, NULL, NULL, NULL WHERE NOT EXISTS (SELECT 1 FROM sensitive_action_verifications WHERE user_id = ? AND consumed_at IS NULL) AND NOT EXISTS (SELECT 1 FROM wallet_change_requests WHERE user_id = ? AND status = 'pending') ON CONFLICT(user_id) DO UPDATE SET action = excluded.action, payload_json = excluded.payload_json, requested_at = excluded.requested_at, otp_hash = NULL, otp_salt = NULL, otp_expires_at = NULL, otp_attempts = 0, issued_at = NULL, issued_by = NULL, consumed_at = NULL").bind(user.id, JSON.stringify({ wallets: requestedWallets, changes }), now, user.id, user.id).run();
   if (!(created.meta?.changes > 0)) return Response.json({ error: "È già presente una richiesta wallet in corso. Completa quella in corso prima di inviarne un'altra." }, { status: 409 });
-  try { const mailCopy = await sendOtpEmail(user.identifier, otp, "wallet-change", language); await recordOtpRequestHistory(env, user, "wallet-change", now, expiresAt, "sent"); await recordOtpMailCopy(env, user, "wallet-change", now, mailCopy); }
-  catch (error) {
-    await recordOtpRequestHistory(env, user, "wallet-change", now, expiresAt, "failed");
-    await env.DB.prepare("DELETE FROM sensitive_action_verifications WHERE user_id = ? AND action = 'wallet-change' AND consumed_at IS NULL").bind(user.id).run();
-    throw error;
-  }
-  await env.DB.prepare("INSERT INTO notifications (user_id, kind, title, message, created_at) VALUES (?, 'account', ?, ?, ?)").bind(user.id, "Wallet change verification", "Wallet change requested. A six-digit verification code was sent to your email.", now).run();
-  return Response.json({ ok: true, otpRequired: true, message: "Il codice OTP per la modifica del wallet è stato inviato alla tua email.", expiresAt });
+  await env.DB.prepare("INSERT INTO notifications (user_id, kind, title, message, created_at) VALUES (?, 'account', ?, ?, ?)").bind(user.id, "Wallet change verification", "Wallet change requested. Waiting for manual OTP issuance.", now).run();
+  return Response.json({ ok: true, otpRequired: true, manualOtpRequired: true });
 }
 
 async function queueWalletAddressConflict(env, user, net, oldAddress, newAddress) {
