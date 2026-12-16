@@ -428,6 +428,13 @@
           <div class="section-heading"><div><p class="eyebrow">DATA PROTECTION</p><h2>Full platform backup</h2></div></div>
           <p class="page-intro">Download a JSON copy of every database table and its schema. It includes sensitive account data; store the file securely.</p>
           <button class="primary-button" id="admin-backup-download" type="button">Download full backup</button>
+          <div class="admin-users-backup-import">
+            <label for="admin-users-backup-file">Import the six-user backup (JSON)</label>
+            <input id="admin-users-backup-file" type="file" accept=".json,application/json">
+            <button class="outline-button" id="admin-users-backup-import" type="button">Import six users</button>
+            <p>Only the six user accounts are imported. Existing accounts are not overwritten; other backup data is ignored.</p>
+            <p id="admin-users-backup-status" role="status" aria-live="polite"></p>
+          </div>
           <p class="admin-backup-status" id="admin-backup-status" role="status" aria-live="polite">Automatic download is scheduled daily at 23:59 on this device. Keep this app open and the admin signed in.</p>
         </div>
         <button class="admin-payment-launch" id="open-payment-desk" type="button" hidden>Open payment desk <span aria-hidden="true">↗</span></button>

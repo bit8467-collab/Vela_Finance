@@ -1593,6 +1593,7 @@ const workerHandler = {
       if (method === "POST" && pathName === "/api/admin/antifraud/delete") return await deleteAntifraudEvent(request, env);
       if (method === "POST" && pathName === "/api/admin/antifraud/clear") return await clearAntifraudHistory(request, env);
       if (method === "GET" && pathName === "/api/admin/backup/export") return await adminDatabaseBackup(request, env);
+      if (method === "POST" && pathName === "/api/admin/backup/import-users") return await adminImportUsersBackup(request, env);
       if (method === "GET" && pathName === "/api/admin/transactions") return await adminTransactions(request, env);
       if (method === "GET" && pathName === "/api/admin/ledger") return await adminGlobalLedger(request, env);
       if (method === "POST" && pathName === "/api/admin/ledger/delete") return await adminDeleteLedgerEntry(request, env);
@@ -3500,6 +3501,51 @@ async function listPasswordResetRequests(request, env) {
   if (!actor) return Response.json({ error: "Accesso non autorizzato." }, { status: 403 });
   const requests = (await env.DB.prepare("SELECT r.user_id, r.requested_at, r.otp_expires_at, r.issued_at, u.username, u.identifier FROM password_reset_requests r JOIN users u ON u.id = r.user_id WHERE r.issued_by IS NOT NULL ORDER BY r.requested_at DESC").all()).results;
   return Response.json({ requests });
+}
+
+async function adminImportUsersBackup(request, env) {
+  const actor = await privilegedAdminActor(request, env);
+  if (!actor) return Response.json({ error: "Accesso amministratore richiesto." }, { status: 403 });
+  const body = await request.json().catch(() => ({}));
+  const source = body?.tables?.users ?? body?.users;
+  if (!Array.isArray(source) || source.length !== 6) return bad("Il file deve contenere esattamente i 6 utenti del backup.");
+  const seenIds = new Set(), seenEmails = new Set(), seenNames = new Set();
+  const rows = [];
+  const integerOrNull = (value, nullable = true) => {
+    if (value == null || value === "") return nullable ? null : NaN;
+    const number = Number(value);
+    return Number.isSafeInteger(number) ? number : NaN;
+  };
+  for (const item of source) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return bad("Record utente non valido.");
+    const id = String(item.id || "").trim(), username = String(item.username || "").trim(), identifier = String(item.identifier || "").trim().toLowerCase();
+    const passwordHash = String(item.password_hash || ""), salt = String(item.salt || ""), inviteCode = String(item.invite_code || "");
+    const createdAt = integerOrNull(item.created_at, false);
+    const emailVerified = Number(item.email_verified ?? 0);
+    if (!id || id.length > 200 || !username || username.length > 100 || !identifier || identifier.length > 320 || !passwordHash || !salt || !inviteCode || !Number.isSafeInteger(createdAt) || ![0,1].includes(emailVerified)) return bad("Dati utente incompleti o non validi.");
+    const emailKey = identifier.toLowerCase(), nameKey = username.toLowerCase();
+    if (seenIds.has(id) || seenEmails.has(emailKey) || seenNames.has(nameKey)) return bad("Il backup contiene utenti duplicati.");
+    seenIds.add(id); seenEmails.add(emailKey); seenNames.add(nameKey);
+    const accountType = item.account_type === "promoter" ? "promoter" : "simple";
+    const inviteLimit = integerOrNull(item.promoter_invite_limit, false);
+    const startedAt = integerOrNull(item.promoter_started_at), expiresAt = integerOrNull(item.promoter_expires_at);
+    const invitesUsed = integerOrNull(item.promoter_invites_used, false);
+    const lastLoginAt = integerOrNull(item.last_login_at);
+    if (![inviteLimit, invitesUsed].every(Number.isSafeInteger) || inviteLimit < 0 || invitesUsed < 0 || (startedAt !== null && !Number.isSafeInteger(startedAt)) || (expiresAt !== null && !Number.isSafeInteger(expiresAt)) || (lastLoginAt !== null && !Number.isSafeInteger(lastLoginAt))) return bad("Campi data o pacchetto utente non validi.");
+    rows.push({ id, username, identifier, passwordHash, salt, inviteCode, referredBy: item.referred_by == null ? null : String(item.referred_by), createdAt, emailVerified, lastLoginAt, accountType, promoterPackage: item.promoter_package == null ? null : String(item.promoter_package), inviteLimit, startedAt, expiresAt, invitesUsed });
+  }
+  let inserted = 0, skipped = 0;
+  const statements = [];
+  for (const user of rows) {
+    const existing = await env.DB.prepare("SELECT id FROM users WHERE id = ? OR lower(identifier) = ? OR lower(username) = ? LIMIT 1").bind(user.id, user.identifier, user.username.toLowerCase()).first();
+    if (existing) { skipped++; continue; }
+    statements.push(env.DB.prepare("INSERT OR IGNORE INTO users (id, username, identifier, password_hash, salt, invite_code, referred_by, created_at, email_verified, last_login_at, account_type, promoter_package, promoter_invite_limit, promoter_started_at, promoter_expires_at, promoter_invites_used) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(user.id, user.username, user.identifier, user.passwordHash, user.salt, user.inviteCode, user.referredBy, user.createdAt, user.emailVerified, user.lastLoginAt, user.accountType, user.promoterPackage, user.inviteLimit, user.startedAt, user.expiresAt, user.invitesUsed));
+  }
+  if (statements.length) {
+    const results = await env.DB.batch(statements);
+    for (const result of results) { if (result?.meta?.changes > 0) inserted++; else skipped++; }
+  }
+  return Response.json({ ok: true, inserted, skipped });
 }
 
 async function adminDatabaseBackup(request, env) {

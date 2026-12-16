@@ -3359,6 +3359,25 @@ async function downloadPlatformBackup(automatic=false){
   }catch(error){if(status)status.textContent='Backup unavailable: '+(error.message||'request failed');return false}
 }
 $('admin-backup-download')?.addEventListener('click',()=>downloadPlatformBackup(false));
+$('admin-users-backup-import')?.addEventListener('click',async()=>{
+  const button=$('admin-users-backup-import'),file=$('admin-users-backup-file')?.files?.[0],status=$('admin-users-backup-status');
+  if(!adminToken||!adminUserCanManage){if(status)status.textContent='Administrator access required.';return}
+  if(!file){if(status)status.textContent='Choose a JSON backup file first.';return}
+  if(!confirm('Import only the six user accounts? Existing accounts will not be overwritten; all other backup tables will be ignored.'))return;
+  button.disabled=true;if(status)status.textContent='Reading and importing six users…';
+  try{
+    const backup=JSON.parse(await file.text()),users=backup?.tables?.users||backup?.users;
+    if(!Array.isArray(users)||users.length!==6)throw new Error('The selected file must contain exactly six user records.');
+    const response=await fetch('/api/admin/backup/import-users',{method:'POST',headers:{'content-type':'application/json','x-admin-token':adminToken},body:JSON.stringify({users}),cache:'no-store'});
+    const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'User import failed.');
+    const userBackup={format:'ginzeh-users-backup-v1',createdAt:new Date().toISOString(),users};
+    const url=URL.createObjectURL(new Blob([JSON.stringify(userBackup,null,2)],{type:'application/json'})),link=document.createElement('a');
+    link.href=url;link.download='ginzeh-users-backup-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';link.style.display='none';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+    const data=await api('/api/admin/users');renderAdminUsers(data.users||[]);
+    if(status)status.textContent=result.inserted+' imported; '+result.skipped+' already present. A users-only backup was downloaded.';
+  }catch(error){if(status)status.textContent=error.message||'Import failed.'}
+  finally{button.disabled=false}
+});
 const autoBackupKey='ginzeh-admin-backup-last-date';
 let autoBackupBusy=false;
 async function checkDailyDeviceBackup(){
