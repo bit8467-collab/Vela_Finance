@@ -1923,33 +1923,22 @@ async function requestPasswordReset(request, env) {
   const now = Date.now();
   const cooldown = 15 * 60 * 1000;
   if (user) {
-    const existing = await env.DB.prepare("SELECT requested_at, otp_expires_at FROM password_reset_requests WHERE user_id = ?").bind(user.id).first();
-    if (existing?.otp_expires_at && now < Number(existing.otp_expires_at)) return Response.json({ error: "Un codice OTP è già stato inviato. Controlla la tua email o attendi la scadenza.", requestedAt: Number(existing.requested_at), retryAt: Number(existing.otp_expires_at) }, { status: 429 });
-    const otp = generateEmailOtp();
-    const salt = genSalt();
-    const otpHash = await hash(otp, salt);
-    const expiresAt = now + cooldown;
+    const existing = await env.DB.prepare("SELECT requested_at, otp_expires_at, issued_by FROM password_reset_requests WHERE user_id = ?").bind(user.id).first();
+    const otpStillValid = Number(existing?.otp_expires_at || 0) > now;
+    const pendingStillFresh = existing?.issued_by === "__user_requested__" && now - Number(existing.requested_at || 0) < cooldown;
+    if (otpStillValid || pendingStillFresh) {
+      const retryAt = otpStillValid ? Number(existing.otp_expires_at) : Number(existing.requested_at) + cooldown;
+      return Response.json({ error: "La richiesta di recupero è già attiva. Contatta l’amministratore per ricevere il codice OTP.", requestedAt: Number(existing.requested_at), retryAt }, { status: 429 });
+    }
     if (!existing) {
-      await env.DB.prepare("INSERT INTO password_reset_requests (user_id, requested_at, otp_hash, otp_salt, otp_expires_at, otp_attempts, issued_at, issued_by) VALUES (?, ?, ?, ?, ?, 0, ?, NULL)").bind(user.id, now, otpHash, salt, expiresAt, now).run();
+      await env.DB.prepare("INSERT INTO password_reset_requests (user_id, requested_at, otp_hash, otp_salt, otp_expires_at, otp_attempts, issued_at, issued_by) VALUES (?, ?, NULL, NULL, NULL, 0, NULL, '__user_requested__')").bind(user.id, now).run();
     } else {
-      await env.DB.prepare("UPDATE password_reset_requests SET requested_at = ?, otp_hash = ?, otp_salt = ?, otp_expires_at = ?, otp_attempts = 0, issued_at = ?, issued_by = NULL WHERE user_id = ?").bind(now, otpHash, salt, expiresAt, now, user.id).run();
+      await env.DB.prepare("UPDATE password_reset_requests SET requested_at = ?, otp_hash = NULL, otp_salt = NULL, otp_expires_at = NULL, otp_attempts = 0, issued_at = NULL, issued_by = '__user_requested__' WHERE user_id = ?").bind(now, user.id).run();
     }
-    try { const mailCopy = await sendOtpEmail(user.identifier, otp, "password-reset", body.language); await recordOtpRequestHistory(env, user, "password-reset", now, expiresAt, "sent"); await recordOtpMailCopy(env, user, "password-reset", now, mailCopy); }
-    catch (error) {
-      await recordOtpRequestHistory(env, user, "password-reset", now, expiresAt, "failed");
-      await env.DB.prepare("UPDATE password_reset_requests SET otp_hash = NULL, otp_salt = NULL, otp_expires_at = NULL, issued_at = NULL WHERE user_id = ?").bind(user.id).run();
-      throw error;
-    }
+    await recordOtpRequestHistory(env, user, "password-reset", now, now + cooldown, "pending_admin");
   }
 
-  return Response.json({
-    ok: true,
-    email: user ? user.identifier : email,
-    username: user ? user.username : 'Utente',
-    userId: user ? user.id : 'unknown',
-    requestedAt: now,
-    retryAt: now + cooldown
-  });
+  return Response.json({ ok: true, email, requestedAt: now, retryAt: now + cooldown, pendingAdmin: true });
 }
 
 async function confirmPasswordReset(request, env) {
