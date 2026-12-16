@@ -747,6 +747,10 @@ function makeToken() {
   return [...a].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+function normalizeOtp(value) {
+  return String(value ?? "").normalize("NFKC").replace(/[\s\u200B-\u200D\uFEFF‐‑‒–—−-]/g, "");
+}
+
 async function hash(pw, salt) {
   const data = new TextEncoder().encode(salt + "::" + pw);
   const buf = await crypto.subtle.digest("SHA-256", data);
@@ -1944,7 +1948,7 @@ async function requestPasswordReset(request, env) {
 async function confirmPasswordReset(request, env) {
   const body = await request.json();
   const email = normalizeEmail(body.email);
-  const otp = typeof body.otp === "string" ? body.otp.trim() : "";
+  const otp = typeof body.otp === "string" ? normalizeOtp(body.otp) : "";
   const newPassword = typeof body.newPassword === "string" ? body.newPassword : "";
 
   if (!email || !/^\d{6}$/.test(otp) || !newPassword) {
@@ -1986,7 +1990,7 @@ async function setPasswordResetOtp(request, env, userId) {
   const actor = await adminActor(request, env);
   if (!actor) return Response.json({ error: "Accesso non autorizzato." }, { status: 403 });
   const body = await request.json();
-  const otp = typeof body.otp === "string" ? body.otp.trim() : "";
+  const otp = typeof body.otp === "string" ? normalizeOtp(body.otp) : "";
   if (!/^\d{6}$/.test(otp)) return bad("L’OTP deve contenere esattamente 6 cifre.");
   const user = await env.DB.prepare("SELECT id FROM users WHERE id = ?").bind(userId).first();
   if (!user) return Response.json({ error: "Utente non trovato." }, { status: 404 });
@@ -2028,7 +2032,7 @@ async function requestEmailVerification(request, env) {
 async function verifyAccountOtpDirect(request, env) {
   const user = await authed(request, env);
   const body = await request.json();
-  const otp = typeof body.otp === "string" ? body.otp.trim() : "";
+  const otp = typeof body.otp === "string" ? normalizeOtp(body.otp) : "";
   if (!/^\d{6}$/.test(otp)) return bad("Inserisci un codice OTP valido di 6 cifre.");
   if (user.email_verified) return bad("L'account è già verificato.");
 
@@ -2057,7 +2061,7 @@ async function confirmEmailVerification(request, env) {
   const body = await request.json();
   const email = normalizeEmail(body.email);
   const password = typeof body.password === "string" ? body.password : "";
-  const otp = typeof body.otp === "string" ? body.otp.trim() : "";
+  const otp = typeof body.otp === "string" ? normalizeOtp(body.otp) : "";
   if (!email || !password || !/^\d{6}$/.test(otp)) return bad("Inserisci email, password e OTP di 6 cifre.");
   const user = await env.DB.prepare("SELECT * FROM users WHERE lower(identifier) = ?").bind(email).first();
   if (!user || (await hash(password, user.salt)) !== user.password_hash) return bad("Email o password non corrette.");
@@ -2087,7 +2091,7 @@ async function setWalletChangeOtp(request, env, userId) {
   const actor = await adminAccess(request, env, "otp");
   if (!actor) return Response.json({ error: "Accesso non autorizzato." }, { status: 403 });
   const body = await request.json();
-  const otp = typeof body.otp === "string" ? body.otp.trim() : "";
+  const otp = typeof body.otp === "string" ? normalizeOtp(body.otp) : "";
   if (otp.length !== 6 || !/^[0-9]{6}$/.test(otp)) return bad("L’OTP deve contenere esattamente 6 cifre.");
   const row = await env.DB.prepare("SELECT action, consumed_at FROM sensitive_action_verifications WHERE user_id = ?").bind(userId).first();
   if (!row || row.action !== "wallet-change" || row.consumed_at) return bad("Richiesta di verifica wallet non trovata o già completata.");
@@ -3443,7 +3447,7 @@ async function withdraw(request, env) {
 async function confirmSensitiveActionOtp(request, env) {
   const user = await authed(request, env);
   const body = await request.json();
-  const otp = typeof body.otp === "string" ? body.otp.trim() : "";
+  const otp = typeof body.otp === "string" ? normalizeOtp(body.otp) : "";
   if (!/^\d{6}$/.test(otp)) return bad("Inserisci un codice OTP valido di 6 cifre.");
   
   const actionRow = await env.DB.prepare("SELECT * FROM sensitive_action_verifications WHERE user_id = ? AND consumed_at IS NULL").bind(user.id).first();
