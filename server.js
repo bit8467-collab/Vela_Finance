@@ -748,7 +748,7 @@ function makeToken() {
 }
 
 function normalizeOtp(value) {
-  return String(value ?? "").normalize("NFKC").replace(/[\s\u200B-\u200D\uFEFF‐‑‒–—−-]/g, "");
+  return String(value ?? "").normalize("NFKC").replace(/[^0-9]/g, "");
 }
 
 async function hash(pw, salt) {
