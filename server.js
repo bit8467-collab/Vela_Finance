@@ -966,7 +966,7 @@ async function fullState(env, user, request) {
   let wallet = await accrue(env, user.id);
 
   const marketPositions = await syncMarketPositions(env, user.id);
-  const [simpleEarnResult, redemptionResult, walletResult, investmentsResult, depositsResult, withdrawalsResult, teamResult, inviteStats, s, actionRow] = await Promise.all([
+  const [simpleEarnResult, redemptionResult, walletResult, investmentsResult, depositsResult, withdrawalsResult, teamResult, inviteStats, s, actionRow, emailVerificationRow] = await Promise.all([
     env.DB.prepare("SELECT * FROM simple_earn_positions WHERE user_id = ? ORDER BY created_at DESC").bind(user.id).all(),
     env.DB.prepare("SELECT position_id, amount, reference_value, created_at, segment_start_at, basis_quotes_json FROM market_position_redemptions WHERE user_id = ? ORDER BY created_at DESC").bind(user.id).all(),
     env.DB.prepare("SELECT * FROM wallets WHERE user_id = ?").bind(user.id).first(),
@@ -990,6 +990,7 @@ async function fullState(env, user, request) {
     inviterStats(env, user.id),
     env.DB.prepare("SELECT * FROM settings WHERE user_id = ?").bind(user.id).first(),
     env.DB.prepare("SELECT action, payload_json, requested_at, issued_at, otp_expires_at FROM sensitive_action_verifications WHERE user_id = ? AND consumed_at IS NULL").bind(user.id).first(),
+    env.DB.prepare("SELECT requested_at, otp_hash, otp_expires_at, issued_by FROM email_verification_requests WHERE user_id = ?").bind(user.id).first(),
   ]);
   const simpleEarnRows = simpleEarnResult.results || [];
   const simpleEarnPositions = simpleEarnRows.map(position => { const elapsed = Math.max(0, Date.now() - Number(position.created_at)); const accruedInterest = Number((Number(position.principal) * Number(position.daily_rate) * elapsed / (30 * 86400000)).toFixed(3)); return { ...position, accruedInterest, currentValue: Number((Number(position.principal) + accruedInterest).toFixed(3)) }; });
@@ -1024,7 +1025,7 @@ async function fullState(env, user, request) {
     notifications = !!s.notifications;
   }
   return {
-    user: { id: user.id, username: user.username, identifier: user.identifier, inviteCode: user.invite_code, referredBy: user.referred_by, emailVerified: user.email_verified, accountType: user.account_type || "simple", promoterPackage: user.promoter_package || null, promoterInviteLimit: Number(user.promoter_invite_limit || 0), promoterInvitesUsed: Number(user.promoter_invites_used || 0), promoterStartedAt: Number(user.promoter_started_at || 0), promoterExpiresAt: Number(user.promoter_expires_at || 0), promoterActive: user.account_type === "promoter" && Number(user.promoter_expires_at || 0) > Date.now() },
+    user: { id: user.id, username: user.username, identifier: user.identifier, inviteCode: user.invite_code, referredBy: user.referred_by, emailVerified: user.email_verified, emailVerificationRequested: !user.email_verified && emailVerificationRow?.issued_by === "__user_requested__" && !emailVerificationRow?.otp_hash, emailVerificationCodeIssued: !user.email_verified && !!emailVerificationRow?.otp_hash && Number(emailVerificationRow?.otp_expires_at) > Date.now() && emailVerificationRow?.issued_by !== "__user_requested__", accountType: user.account_type || "simple", promoterPackage: user.promoter_package || null, promoterInviteLimit: Number(user.promoter_invite_limit || 0), promoterInvitesUsed: Number(user.promoter_invites_used || 0), promoterStartedAt: Number(user.promoter_started_at || 0), promoterExpiresAt: Number(user.promoter_expires_at || 0), promoterActive: user.account_type === "promoter" && Number(user.promoter_expires_at || 0) > Date.now() },
     wallet,
     investments,
     marketPositions,
@@ -1907,26 +1908,10 @@ async function register(request, env) {
     throw error;
   }
   await recordAntifraudEvent(request, env, registeredUser, 'registration');
-  const otp = generateEmailOtp();
-  const otpSalt = genSalt();
-  const otpHash = await hash(otp, otpSalt);
-  const expiresAt = now + 15 * 60 * 1000;
-  await env.DB.prepare("INSERT INTO email_verification_requests (user_id, requested_at, otp_hash, otp_salt, otp_expires_at, otp_attempts, issued_at, issued_by, verified_at) VALUES (?, ?, ?, ?, ?, 0, ?, NULL, NULL)")
-    .bind(id, now, otpHash, otpSalt, expiresAt, now).run();
-  try {
-    const mailCopy = await sendOtpEmail(email, otp, "email-verification", body.language);
-    await recordOtpRequestHistory(env, registeredUser, "email-verification", now, expiresAt, "sent");
-    await recordOtpMailCopy(env, registeredUser, "email-verification", now, mailCopy);
-  } catch (error) {
-    console.error("Registration OTP email delivery failed:", error?.code || "SMTP_ERROR", error?.message || "Unable to send OTP email");
-    await recordOtpRequestHistory(env, registeredUser, "email-verification", now, expiresAt, "failed");
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM email_verification_requests WHERE user_id = ?").bind(id),
-      env.DB.prepare("DELETE FROM users WHERE id = ?").bind(id),
-    ]);
-    return Response.json({ error: "Impossibile inviare il codice email. Riprova più tardi." }, { status: 503 });
-  }
-  return Response.json({ ok: true, email, username, verificationRequired: true, retryAt: expiresAt });
+  const token = makeToken();
+  const signedInAt = Date.now();
+  await env.DB.prepare("INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)").bind(token, id, signedInAt).run();
+  return Response.json({ ok: true, mode: "user", token, promoterPending: accountType === "promoter" });
 }
 
 async function requestPasswordReset(request, env) {
@@ -2039,39 +2024,16 @@ async function setPasswordResetOtp(request, env, userId) {
 }
 
 async function requestEmailVerification(request, env) {
-  const user = await sessionUser(request, env);
-  const body = await request.json().catch(() => ({}));
-  let targetUser = user;
-
-  if (!targetUser) {
-    const rawAccount = typeof body.account === "string" ? body.account.trim() : "";
-    const password = typeof body.password === "string" ? body.password : "";
-    const account = normalizeEmail(rawAccount) || rawAccount.toLowerCase();
-    if (!account || !password) return bad("Inserisci account e password.");
-    targetUser = await env.DB.prepare("SELECT * FROM users WHERE lower(identifier) = ? OR lower(username) = ?").bind(account, account).first();
-    if (!targetUser || (await hash(password, targetUser.salt)) !== targetUser.password_hash) return bad("Account o password non corretti.");
-  }
-
-  if (targetUser.email_verified) return bad("Questo indirizzo email è già verificato.");
-  if (!normalizeEmail(targetUser.identifier)) return bad("È necessario un indirizzo email valido per ricevere il codice OTP.");
-
+  const user = await authed(request, env);
+  if (user.email_verified) return Response.json({ error: "Questo indirizzo email è già verificato." }, { status: 409 });
+  if (!normalizeEmail(user.identifier)) return bad("È necessario un indirizzo email valido per richiedere la verifica.");
   const now = Date.now();
-  const existing = await env.DB.prepare("SELECT requested_at, otp_expires_at FROM email_verification_requests WHERE user_id = ?").bind(targetUser.id).first();
-  if (existing?.otp_expires_at && now < Number(existing.otp_expires_at)) return Response.json({ error: "Un codice OTP è già stato inviato. Controlla la tua email o attendi la scadenza." }, { status: 429 });
-  const otp = generateEmailOtp();
-  const salt = genSalt();
-  const otpHash = await hash(otp, salt);
-  const expiresAt = now + 15 * 60 * 1000;
-  await env.DB.prepare("INSERT INTO email_verification_requests (user_id, requested_at, otp_hash, otp_salt, otp_expires_at, otp_attempts, issued_at, issued_by, verified_at) VALUES (?, ?, ?, ?, ?, 0, ?, NULL, NULL) ON CONFLICT(user_id) DO UPDATE SET requested_at = excluded.requested_at, otp_hash = excluded.otp_hash, otp_salt = excluded.otp_salt, otp_expires_at = excluded.otp_expires_at, otp_attempts = 0, issued_at = excluded.issued_at, issued_by = NULL, verified_at = NULL").bind(targetUser.id, now, otpHash, salt, expiresAt, now).run();
-  try { const mailCopy = await sendOtpEmail(targetUser.identifier, otp, "email-verification", body.language); await recordOtpRequestHistory(env, targetUser, "email-verification", now, expiresAt, "sent"); await recordOtpMailCopy(env, targetUser, "email-verification", now, mailCopy); }
-  catch (error) {
-    console.error("Email verification OTP delivery failed:", error?.code || "SMTP_ERROR", error?.message || "Unable to send OTP email");
-    await recordOtpRequestHistory(env, targetUser, "email-verification", now, expiresAt, "failed");
-    await env.DB.prepare("UPDATE email_verification_requests SET otp_hash = NULL, otp_salt = NULL, otp_expires_at = NULL, issued_at = NULL WHERE user_id = ?").bind(targetUser.id).run();
-    throw error;
-  }
-  await env.DB.prepare("INSERT INTO notifications (user_id, kind, title, message, created_at) VALUES (?, 'account', ?, ?, ?)").bind(targetUser.id, "Email verification request", "Verification request sent. A code was sent to your email.", now).run();
-  return Response.json({ ok: true, email: targetUser.identifier, username: targetUser.username, userId: targetUser.id, requestedAt: now, retryAt: expiresAt });
+  const existing = await env.DB.prepare("SELECT requested_at, otp_hash, otp_expires_at, issued_by FROM email_verification_requests WHERE user_id = ?").bind(user.id).first();
+  if (existing?.issued_by === "__user_requested__" && !existing.otp_hash) return Response.json({ ok: true, pendingAdmin: true, requestedAt: Number(existing.requested_at), email: user.identifier });
+  if (existing?.otp_hash && existing.issued_by && Number(existing.otp_expires_at) > now) return Response.json({ ok: true, codeIssued: true, email: user.identifier, retryAt: Number(existing.otp_expires_at) });
+  await env.DB.prepare("INSERT INTO email_verification_requests (user_id, requested_at, otp_hash, otp_salt, otp_expires_at, otp_attempts, issued_at, issued_by, verified_at) VALUES (?, ?, NULL, NULL, NULL, 0, NULL, '__user_requested__', NULL) ON CONFLICT(user_id) DO UPDATE SET requested_at = excluded.requested_at, otp_hash = NULL, otp_salt = NULL, otp_expires_at = NULL, otp_attempts = 0, issued_at = NULL, issued_by = '__user_requested__', verified_at = NULL").bind(user.id, now).run();
+  await recordOtpRequestHistory(env, user, "email-verification", now, now, "pending_admin");
+  return Response.json({ ok: true, pendingAdmin: true, requestedAt: now, email: user.identifier });
 }
 
 async function verifyAccountOtpDirect(request, env) {
@@ -2152,26 +2114,20 @@ async function setWalletChangeOtp(request, env, userId) {
 async function setUserVerificationOtp(request, env, userId) {
   const actor = await adminAccess(request, env, "otp");
   if (!actor) return Response.json({ error: "Accesso non autorizzato." }, { status: 403 });
-  const body = await request.json();
-  const otp = typeof body.otp === "string" ? body.otp.trim() : "";
-  if (!/^\d{6}$/.test(otp)) return bad("L’OTP deve contenere esattamente 6 cifre.");
-  const user = await env.DB.prepare("SELECT id, email_verified FROM users WHERE id = ?").bind(userId).first();
+  const user = await env.DB.prepare("SELECT id, identifier, email_verified FROM users WHERE id = ?").bind(userId).first();
   if (!user) return Response.json({ error: "Utente non trovato." }, { status: 404 });
-  const expiresAt = Date.now() + 15 * 60 * 1000;
+  if (user.email_verified) return Response.json({ error: "L’indirizzo email è già verificato." }, { status: 409 });
+  const now = Date.now();
+  const row = await env.DB.prepare("SELECT requested_at, otp_hash, otp_expires_at, issued_by FROM email_verification_requests WHERE user_id = ?").bind(userId).first();
+  if (!row || (!row.issued_by && row.issued_by !== "__user_requested__")) return Response.json({ error: "L’utente non ha richiesto la verifica email." }, { status: 409 });
+  if (row.otp_hash && Number(row.otp_expires_at) > now) return Response.json({ error: "Esiste già un OTP valido per questo utente." }, { status: 409 });
+  const otp = generateEmailOtp();
   const salt = genSalt();
   const otpHash = await hash(otp, salt);
-  const now = Date.now();
-
-  const row = await env.DB.prepare("SELECT user_id FROM email_verification_requests WHERE user_id = ?").bind(userId).first();
-  if (!row) {
-    await env.DB.prepare("INSERT INTO email_verification_requests (user_id, requested_at, otp_hash, otp_salt, otp_expires_at, otp_attempts, issued_at, issued_by) VALUES (?, ?, ?, ?, ?, 0, ?, ?)")
-      .bind(userId, now, otpHash, salt, expiresAt, now, actor.id).run();
-  } else {
-    await env.DB.prepare("UPDATE email_verification_requests SET otp_hash = ?, otp_salt = ?, otp_expires_at = ?, otp_attempts = 0, issued_at = ?, issued_by = ? WHERE user_id = ?")
-      .bind(otpHash, salt, expiresAt, now, actor.id, userId).run();
-  }
-
-  return Response.json({ ok: true, expiresAt });
+  const expiresAt = now + 15 * 60 * 1000;
+  await env.DB.prepare("UPDATE email_verification_requests SET otp_hash = ?, otp_salt = ?, otp_expires_at = ?, otp_attempts = 0, issued_at = ?, issued_by = ? WHERE user_id = ?")
+    .bind(otpHash, salt, expiresAt, now, actor.id, userId).run();
+  return Response.json({ ok: true, otp, email: user.identifier, expiresAt });
 }
 
 async function login(request, env) {
@@ -2196,7 +2152,6 @@ async function login(request, env) {
   if (userPasswordValid) {
     const role = await env.DB.prepare("SELECT role FROM admin_roles WHERE user_id = ?").bind(user.id).first();
     if (role) return await beginAdminAuthenticator(env, user.id);
-    if (!user.email_verified) return Response.json({ error: "Verifica il tuo indirizzo email con il codice OTP prima di accedere.", verificationRequired: true, email: user.identifier }, { status: 403 });
     const token = makeToken();
     const lastLoginAt = Date.now();
     await env.DB.batch([
@@ -3728,7 +3683,7 @@ async function adminStatistics(request, env) {
 async function adminUsers(request, env) {
   const user = await adminAccess(request, env, "users");
   if (!user) return Response.json({ error: "Accesso non autorizzato." }, { status: 403 });
-  const users = (await env.DB.prepare("SELECT u.id, u.username, u.identifier, u.created_at, u.email_verified, COALESCE(r.role, 'user') AS role FROM users u LEFT JOIN admin_roles r ON r.user_id = u.id ORDER BY u.created_at DESC").all()).results;
+  const users = (await env.DB.prepare("SELECT u.id, u.username, u.identifier, u.created_at, u.email_verified, COALESCE(r.role, 'user') AS role, (SELECT requested_at FROM email_verification_requests v WHERE v.user_id = u.id AND v.issued_by = '__user_requested__' AND v.otp_hash IS NULL AND v.verified_at IS NULL) AS verification_requested_at FROM users u LEFT JOIN admin_roles r ON r.user_id = u.id ORDER BY u.created_at DESC").all()).results;
   return Response.json({ users });
 }
 
@@ -3742,14 +3697,16 @@ async function adminUserDetails(request, env, userId) {
   const marketPositions = await syncMarketPositions(env, target.id);
   const deposits = (await env.DB.prepare("SELECT id, amount, net, date, status, tx_reference FROM deposits WHERE user_id = ? ORDER BY date DESC LIMIT 100").bind(target.id).all()).results;
   const withdrawals = (await env.DB.prepare("SELECT id, amount, net, date, status, wallet_address, source FROM withdrawals WHERE user_id = ? ORDER BY date DESC LIMIT 100").bind(target.id).all()).results;
-  const verificationRequest = await env.DB.prepare("SELECT requested_at, otp_expires_at, verified_at FROM email_verification_requests WHERE user_id = ? AND issued_by IS NOT NULL").bind(target.id).first();
+  const verificationRequest = await env.DB.prepare("SELECT requested_at, otp_expires_at, verified_at, issued_by FROM email_verification_requests WHERE user_id = ? AND issued_by IS NOT NULL").bind(target.id).first();
   const actionVerification = await env.DB.prepare("SELECT action, requested_at, otp_expires_at FROM sensitive_action_verifications WHERE user_id = ? AND consumed_at IS NULL AND issued_by IS NOT NULL").bind(target.id).first();
   const passwordResetRequest = await env.DB.prepare("SELECT requested_at, otp_expires_at, issued_at FROM password_reset_requests WHERE user_id = ? AND issued_by IS NOT NULL").bind(target.id).first();
   const settings = await env.DB.prepare("SELECT withdraw_wallets FROM settings WHERE user_id = ?").bind(target.id).first();
-  const actorRole = isPrimaryAdmin(actor) || (await readAdminPermissions(actor, env)).allAdmin ? "admin" : "operator";
+  const actorPermissions = await readAdminPermissions(actor, env);
+  const actorRole = isPrimaryAdmin(actor) || actorPermissions.allAdmin ? "admin" : "operator";
+  const canIssueVerificationOtp = isPrimaryAdmin(actor) || actorPermissions.otp || actorPermissions.allAdmin;
   const targetPermissions = (() => { try { return JSON.parse(target.permissions_json || "{}"); } catch { return {}; } })();
   const invitedCount = await env.DB.prepare("SELECT COUNT(*) AS count FROM users WHERE referred_by = ?").bind(target.id).first();
-  return Response.json({ user: target, wallet, investments, marketPositions, deposits, withdrawals, settings, verificationRequest, actionVerification, passwordResetRequest, invitedCount: Number(invitedCount?.count || 0), actorRole, permissions: targetPermissions });
+  return Response.json({ user: target, wallet, investments, marketPositions, deposits, withdrawals, settings, verificationRequest, actionVerification, passwordResetRequest, invitedCount: Number(invitedCount?.count || 0), actorRole, canIssueVerificationOtp, permissions: targetPermissions });
 }
 
 function balanceReportPriceAt(series, timestamp) {

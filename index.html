@@ -376,7 +376,7 @@
           <label class="setting-row" for="language-select"><span><b>Preferred language</b><small>Choose your interface language</small></span><select id="language-select"><option value="en">English</option><option value="fr">Français</option><option value="es">Español</option><option value="de">Deutsch</option><option value="pt">Português</option><option value="hi">Hindi (India)</option><option value="zh">中文</option><option value="it">Italiano</option></select></label>
           <label class="setting-row" for="theme-select"><span><b>Appearance</b><small>Light or dark mode</small></span><select id="theme-select"><option value="dark">Dark</option><option value="light">Light</option></select></label>
           <div class="setting-row wallet-setting"><span><b>Withdrawal wallet</b><small id="bound-wallet-label">No wallet linked</small></span><button class="outline-button" id="edit-wallet-button" type="button">Link wallet</button></div>
-          <div class="setting-row wallet-setting" hidden><span><b>Email verification</b><small id="email-verification-status">Required for withdrawals</small></span><button class="outline-button" id="request-verification-button" type="button">Verify email</button></div>
+          <div class="setting-row wallet-setting"><span><b>Email verification</b><small id="email-verification-status">Required for withdrawals</small></span><button class="outline-button" id="request-verification-button" type="button">Request verification</button></div>
           <button class="outline-wide" id="change-password-button" type="button">Change password</button>
         </section>
         <section class="section-block profile-wallet-links">
@@ -927,7 +927,7 @@
       <div class="modal-card">
         <button class="modal-close" type="button" data-close="verification-dialog" aria-label="Close">×</button>
         <p class="eyebrow">ACCOUNT SECURITY</p><h2 id="verification-title">Verify email</h2>
-        <button class="outline-wide" id="request-email-verification" type="button">Request verification code</button>
+        <p class="small-note">Your request goes to an administrator. The OTP will be sent manually to your email.</p><button class="outline-wide" id="request-email-verification" type="button">Request verification from admin</button>
         <form id="verification-otp-form" class="auth-form" style="margin-top:12px">
           <label for="verification-otp">Six-digit code</label><input id="verification-otp" class="otp-input" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" aria-describedby="verification-otp-error" required>
           <p class="form-error" id="verification-otp-error" role="alert"></p>
