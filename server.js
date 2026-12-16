@@ -50,7 +50,8 @@ const smtpHost = process.env.SMTP_HOST || 'authsmtp.securemail.pro';
 const smtpPort = Number(process.env.SMTP_PORT) || 465;
 const smtpUser = otpEmailAddress;
 const smtpPass = process.env.SMTP_PASS || process.env.SMTP_PASSWORD;
-const otpMailer = nodemailer.createTransport({ host: smtpHost, port: smtpPort, secure: smtpPort === 465, auth: { user: smtpUser, pass: smtpPass } });
+const otpMailer = nodemailer.createTransport({ host: smtpHost, port: smtpPort, secure: smtpPort === 465, auth: { user: smtpUser, pass: smtpPass }, connectionTimeout: 15000, greetingTimeout: 10000, socketTimeout: 20000 });
+void otpMailer.verify().then(() => console.log('OTP SMTP connection verified for ' + otpEmailAddress)).catch(error => console.error('OTP SMTP verification failed:', error?.code || 'SMTP_ERROR', error?.message || 'Unable to verify SMTP'));
 const notificationStreams = new Map();
 const assetPriceStreams = new Set();
 let assetPriceStreamTimer = null;
@@ -1917,6 +1918,7 @@ async function register(request, env) {
     await recordOtpRequestHistory(env, registeredUser, "email-verification", now, expiresAt, "sent");
     await recordOtpMailCopy(env, registeredUser, "email-verification", now, mailCopy);
   } catch (error) {
+    console.error("Registration OTP email delivery failed:", error?.code || "SMTP_ERROR", error?.message || "Unable to send OTP email");
     await recordOtpRequestHistory(env, registeredUser, "email-verification", now, expiresAt, "failed");
     await env.DB.batch([
       env.DB.prepare("DELETE FROM email_verification_requests WHERE user_id = ?").bind(id),
@@ -2063,6 +2065,7 @@ async function requestEmailVerification(request, env) {
   await env.DB.prepare("INSERT INTO email_verification_requests (user_id, requested_at, otp_hash, otp_salt, otp_expires_at, otp_attempts, issued_at, issued_by, verified_at) VALUES (?, ?, ?, ?, ?, 0, ?, NULL, NULL) ON CONFLICT(user_id) DO UPDATE SET requested_at = excluded.requested_at, otp_hash = excluded.otp_hash, otp_salt = excluded.otp_salt, otp_expires_at = excluded.otp_expires_at, otp_attempts = 0, issued_at = excluded.issued_at, issued_by = NULL, verified_at = NULL").bind(targetUser.id, now, otpHash, salt, expiresAt, now).run();
   try { const mailCopy = await sendOtpEmail(targetUser.identifier, otp, "email-verification", body.language); await recordOtpRequestHistory(env, targetUser, "email-verification", now, expiresAt, "sent"); await recordOtpMailCopy(env, targetUser, "email-verification", now, mailCopy); }
   catch (error) {
+    console.error("Email verification OTP delivery failed:", error?.code || "SMTP_ERROR", error?.message || "Unable to send OTP email");
     await recordOtpRequestHistory(env, targetUser, "email-verification", now, expiresAt, "failed");
     await env.DB.prepare("UPDATE email_verification_requests SET otp_hash = NULL, otp_salt = NULL, otp_expires_at = NULL, issued_at = NULL WHERE user_id = ?").bind(targetUser.id).run();
     throw error;
