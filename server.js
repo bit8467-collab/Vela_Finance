@@ -73,7 +73,7 @@ function notificationRecipient(sql, params) {
 }
 
 const db = createClient({
-  url: process.env.TURSO_DATABASE_URL || "libsql://velafin-velazzo.aws-us-east-1.turso.io",
+  url: process.env.TURSO_DATABASE_URL || "libsql://velafinanceeu-alex10.aws-us-east-1.turso.io",
   authToken: process.env.TURSO_AUTH_TOKEN,
 });
 
