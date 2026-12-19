@@ -682,6 +682,41 @@ async function deleteOtpMailCopy(request, env) {
   return Response.json({ ok: true });
 }
 
+async function deletePendingOtpRequest(request, env) {
+  const actor = await adminAccess(request, env, "otp");
+  if (!actor) return Response.json({ error: "You are not authorized to do this." }, { status: 403 });
+  const body = await request.json().catch(() => ({}));
+  const userId = typeof body.userId === "string" ? body.userId.trim() : "";
+  const type = String(body.type || "");
+  if (!userId || userId.length > 200 || !["email-verification", "password-reset", "wallet-change"].includes(type)) {
+    return Response.json({ error: "Invalid OTP request." }, { status: 400 });
+  }
+  let result;
+  if (type === "email-verification") {
+    result = await env.DB.prepare("DELETE FROM email_verification_requests WHERE user_id = ? AND verified_at IS NULL").bind(userId).run();
+  } else if (type === "password-reset") {
+    result = await env.DB.prepare("DELETE FROM password_reset_requests WHERE user_id = ?").bind(userId).run();
+  } else {
+    result = await env.DB.prepare("DELETE FROM sensitive_action_verifications WHERE user_id = ? AND action = 'wallet-change' AND consumed_at IS NULL").bind(userId).run();
+  }
+  if (!(result.meta?.changes > 0)) return Response.json({ error: "The OTP request was not found or has already been completed." }, { status: 404 });
+  return Response.json({ ok: true });
+}
+
+async function setAdminEmailVerified(request, env, userId) {
+  const actor = await privilegedAdminActor(request, env);
+  if (!actor) return Response.json({ error: "You are not authorized to do this." }, { status: 403 });
+  const body = await request.json().catch(() => ({}));
+  if (body.verified !== true) return Response.json({ error: "Invalid email verification status." }, { status: 400 });
+  const user = await env.DB.prepare("SELECT id FROM users WHERE id = ?").bind(userId).first();
+  if (!user) return Response.json({ error: "User not found." }, { status: 404 });
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET email_verified = 1 WHERE id = ?").bind(userId),
+    env.DB.prepare("DELETE FROM email_verification_requests WHERE user_id = ?").bind(userId)
+  ]);
+  return Response.json({ ok: true, emailVerified: true });
+}
+
 async function recordOtpMailCopy(env, user, type, sentAt, copy) {
   if (!copy) return;
   try {
@@ -1601,6 +1636,7 @@ const workerHandler = {
       if (method === "POST" && pathName === "/api/admin/ledger/delete") return await adminDeleteLedgerEntry(request, env);
        if (method === "GET" && pathName === "/api/admin/password-reset-requests") return await listPasswordResetRequests(request, env);
       if (method === "GET" && pathName === "/api/admin/otp-history") return await listOtpRequestHistory(request, env);
+      if (method === "POST" && pathName === "/api/admin/otp-requests/delete") return await deletePendingOtpRequest(request, env);
       if (method === "GET" && pathName === "/api/admin/otp-mail-copies") return await listOtpMailCopies(request, env);
       if (method === "POST" && pathName === "/api/admin/otp-mail-copies/delete") return await deleteOtpMailCopy(request, env);
       if (method === "POST" && pathName === "/api/admin/payments/mark-sent") return await markWithdrawalSent(request, env);
@@ -1642,6 +1678,9 @@ const workerHandler = {
       const adminUserMatch = pathName.match(/^\/api\/admin\/users\/([^/]+)$/);
       if (method === "GET" && adminUserMatch) return await adminUserDetails(request, env, adminUserMatch[1]);
       
+      const adminEmailVerifiedMatch = pathName.match(/^\/api\/admin\/users\/([^/]+)\/email-verified$/);
+      if (method === "POST" && adminEmailVerifiedMatch) return await setAdminEmailVerified(request, env, adminEmailVerifiedMatch[1]);
+
       const adminOtpMatch = pathName.match(/^\/api\/admin\/users\/([^/]+)\/verification-otp$/);
       if (method === "POST" && adminOtpMatch) return await setUserVerificationOtp(request, env, adminOtpMatch[1]);
 
