@@ -1085,7 +1085,7 @@ async function fullState(env, user, request) {
 let persistedMarketHistoryAt = 0;
 let persistedMarketHistoryData = null;
 let persistedMarketHistoryPromise = null;
-let schemaPromise; let automaticApprovalSchemaReady = false; let scheduledApprovalTask = null; let stripeTestSchemaPromise; let stripeTestFxCache = null;
+let schemaPromise; let automaticApprovalSchemaReady = false; let scheduledApprovalTask = null;
 
 const workerHandler = {
   async fetch(request, env) {
@@ -1595,9 +1595,6 @@ const workerHandler = {
       if (method === "POST" && adminSupportMessagesMatch) return await adminSupportReply(request, env, Number(adminSupportMessagesMatch[1]));
       const adminSupportThreadMatch = pathName.match(/^\/api\/admin\/support\/(\d+)$/);
       if (method === "GET" && adminSupportThreadMatch) return await adminSupportThread(request, env, Number(adminSupportThreadMatch[1]));
-      if (method === "GET" && pathName === "/api/test/stripe/rates") return await stripeTestRates(request, env);
-      if (method === "GET" && pathName === "/api/test/stripe/balance") return await stripeTestBalance(request, env);
-      if (method === "POST" && pathName === "/api/test/stripe/deposit") return await simulateStripeTestDeposit(request, env);
       if (method === "POST" && pathName === "/api/deposit") return await deposit(request, env);
       if (method === "POST" && pathName === "/api/promoter/skip") return await skipPromoterPackages(request, env);
       if (method === "POST" && pathName === "/api/promoter/upgrade") return await upgradePromoterAccount(request, env);
@@ -2300,54 +2297,6 @@ async function skipPromoterPackages(request, env) {
   if (pending) return bad("Un pagamento pacchetto è già in revisione; non è possibile saltare la scelta.");
   await env.DB.prepare("UPDATE users SET account_type = 'simple' WHERE id = ? AND account_type = 'promoter'").bind(user.id).run();
   return Response.json({ ok: true });
-}
-
-async function ensureStripeTestTable(env) {
-  if (!stripeTestSchemaPromise) stripeTestSchemaPromise = env.DB.exec(
-    "CREATE TABLE IF NOT EXISTS stripe_test_deposits (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, currency TEXT NOT NULL CHECK(currency IN ('EUR','USD')), fiat_amount REAL NOT NULL, usdt_amount REAL NOT NULL, fx_rate REAL NOT NULL, status TEXT NOT NULL DEFAULT 'simulated_succeeded', created_at INTEGER NOT NULL, UNIQUE(user_id, idempotency_key)); CREATE INDEX IF NOT EXISTS stripe_test_deposits_user_date ON stripe_test_deposits(user_id, created_at DESC);"
-  ).catch(error => { stripeTestSchemaPromise = null; throw error; });
-  await stripeTestSchemaPromise;
-}
-async function getStripeTestEurUsd() {
-  if (stripeTestFxCache && Date.now() - stripeTestFxCache.fetchedAt < 300000) return stripeTestFxCache;
-  const response = await fetch('https://api.frankfurter.app/latest?from=EUR&to=USD', { signal: AbortSignal.timeout(7000) });
-  if (!response.ok) throw new Error('Reference FX service unavailable: ' + response.status);
-  const data = await response.json(), rate = Number(data?.rates?.USD);
-  if (!Number.isFinite(rate) || rate < 0.5 || rate > 2) throw new Error('Invalid reference FX rate');
-  stripeTestFxCache = { eurUsd: rate, date: String(data.date || ''), source: 'ECB reference rate via Frankfurter', fetchedAt: Date.now() };
-  return stripeTestFxCache;
-}
-async function stripeTestRates(request, env) {
-  await authed(request, env);
-  try { return Response.json(await getStripeTestEurUsd(), { headers: { 'Cache-Control': 'no-store' } }); }
-  catch { return Response.json({ error: 'The reference exchange rate is temporarily unavailable. Please try again.' }, { status: 503 }); }
-}
-async function stripeTestBalance(request, env) {
-  const user = await authed(request, env);
-  await ensureStripeTestTable(env);
-  const [total, payments] = await Promise.all([
-    env.DB.prepare('SELECT COALESCE(SUM(usdt_amount),0) AS total FROM stripe_test_deposits WHERE user_id = ?').bind(user.id).first(),
-    env.DB.prepare('SELECT id, currency, fiat_amount, usdt_amount, fx_rate, status, created_at FROM stripe_test_deposits WHERE user_id = ? ORDER BY id DESC LIMIT 20').bind(user.id).all()
-  ]);
-  return Response.json({ testBalance: Number(total?.total || 0), payments: payments.results || [], mode: 'simulation' }, { headers: { 'Cache-Control': 'no-store' } });
-}
-async function simulateStripeTestDeposit(request, env) {
-  const user = await authed(request, env), body = await request.json().catch(() => ({}));
-  const currency = String(body.currency || '').toUpperCase(), fiatAmount = Number(body.amount), idempotencyKey = String(body.idempotencyKey || '');
-  if (!['EUR', 'USD'].includes(currency) || !Number.isFinite(fiatAmount) || fiatAmount < 1 || fiatAmount > 10000) return bad('The fiat amount must be between 1 and 10000.');
-  if (!/^[a-f0-9-]{36}$/i.test(idempotencyKey)) return bad('Invalid test payment reference.');
-  let fxRate = 1;
-  if (currency === 'EUR') {
-    try { fxRate = (await getStripeTestEurUsd()).eurUsd; }
-    catch { return Response.json({ error: 'The reference exchange rate is temporarily unavailable. Please try again.' }, { status: 503 }); }
-  }
-  const roundedFiat = Number(fiatAmount.toFixed(2)), usdtAmount = Number((roundedFiat * fxRate).toFixed(2)), createdAt = Date.now();
-  await ensureStripeTestTable(env);
-  await env.DB.prepare("INSERT OR IGNORE INTO stripe_test_deposits (user_id, idempotency_key, currency, fiat_amount, usdt_amount, fx_rate, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'simulated_succeeded', ?)").bind(user.id, idempotencyKey, currency, roundedFiat, usdtAmount, fxRate, createdAt).run();
-  const payment = await env.DB.prepare('SELECT id, currency, fiat_amount, usdt_amount, fx_rate, status, created_at FROM stripe_test_deposits WHERE user_id = ? AND idempotency_key = ?').bind(user.id, idempotencyKey).first();
-  if (!payment) return Response.json({ error: 'Simulation service unavailable. Please try again.' }, { status: 503 });
-  const total = await env.DB.prepare('SELECT COALESCE(SUM(usdt_amount),0) AS total FROM stripe_test_deposits WHERE user_id = ?').bind(user.id).first();
-  return Response.json({ ok: true, simulated: true, payment, usdtAmount: Number(payment.usdt_amount), testBalance: Number(total?.total || 0) }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 async function deposit(request, env) {
