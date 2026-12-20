@@ -774,24 +774,7 @@
       <form class="modal-card" id="deposit-form">
         <button class="modal-close" type="button" data-close="deposit-dialog" aria-label="Close">×</button>
         <p class="eyebrow">DEPOSIT REQUEST</p><h2 id="deposit-title">Add deposit funds</h2>
-        <section class="stripe-test-panel" id="bank-transfer-panel" aria-labelledby="stripe-test-title">
-          <div class="stripe-test-heading"><span class="test-mode-pill">FIAT DEPOSIT</span><h3 id="stripe-test-title">Fiat deposit</h3></div>
-          <label for="fiat-payment-method">Payment method</label>
-          <select id="fiat-payment-method"><option value="bank">Bank transfer · manual review</option><option value="online" id="online-payment-option">Online payment · PayPal, Google Pay, Apple Pay</option></select>
-          <p class="small-note" id="fiat-payment-config-note" hidden>Online payments are unavailable until the payment gateway is configured.</p>
-          <div class="stripe-test-fields"><label for="stripe-test-currency">Fiat currency</label><select id="stripe-test-currency">
-            <option value="EUR">EUR · Euro</option><option value="GBP">GBP · British pound</option><option value="CHF">CHF · Swiss franc</option><option value="DKK">DKK · Danish krone</option><option value="SEK">SEK · Swedish krona</option><option value="NOK">NOK · Norwegian krone</option><option value="ISK">ISK · Icelandic króna</option><option value="CZK">CZK · Czech koruna</option><option value="HUF">HUF · Hungarian forint</option><option value="PLN">PLN · Polish złoty</option><option value="RON">RON · Romanian leu</option><option value="ALL">ALL · Albanian lek</option><option value="BAM">BAM · Convertible mark</option><option value="MKD">MKD · Macedonian denar</option><option value="MDL">MDL · Moldovan leu</option><option value="RUB">RUB · Russian ruble</option><option value="BYN">BYN · Belarusian ruble</option><option value="RSD">RSD · Serbian dinar</option><option value="UAH">UAH · Ukrainian hryvnia</option>
-          </select><label for="stripe-test-amount">Deposit amount</label><input id="stripe-test-amount" type="number" inputmode="decimal" min="1" max="10000" step="0.01" placeholder="Min. 1.00" autocomplete="off"></div>
-          <p class="stripe-test-quote" id="stripe-test-quote" aria-live="polite">Enter an amount to estimate the USDT credit.</p>
-          <p class="small-note" id="fiat-rate-note">Indicative exchange rate. The final USD equivalent is fixed when the request is created.</p>
-          <div id="bank-transfer-details"><p class="small-note">For EUR transfers, send funds to the SEPA account below. For other currencies, confirm the receiving currency and any bank conversion fees with your bank before sending. No USDT is credited until receipt is verified.</p>
-          <p class="stripe-test-balance"><strong>Beneficiary:</strong> Servizii web<br><strong>IBAN:</strong> BE62905029803861</p>
-          <p class="stripe-test-quote" id="bank-transfer-reference" role="status" aria-live="polite" hidden></p>
-          <button class="primary-button" id="stripe-test-pay" type="button">Create bank transfer request</button>
-          <p class="form-error" id="stripe-test-status" role="status" aria-live="polite"></p></div>
-          <div id="stripe-online-panel" hidden><p class="small-note">Secure payment methods depend on your location, browser and payment-provider configuration.</p><button class="primary-button" id="stripe-prepare-button" type="button">Continue to secure payment</button><div id="stripe-payment-element"></div><button class="primary-button" id="stripe-pay-button" type="button" hidden>Pay securely</button><p class="form-error" id="stripe-payment-status" role="status" aria-live="polite"></p></div>
-        </section>
-        <p class="modal-copy">Crypto deposits remain available below. Choose the exact network and send only the indicated asset.</p>
+        <p class="modal-copy">Choose the exact network before sending. USDT is supported on BNB Smart Chain (BEP-20) and TRON (TRC-20); Bitcoin accepts BTC only. Send funds to the displayed address, then submit the transaction hash. Deposits are automatically verified on-chain and credited after confirmation when eligible. Completed transfers can be checked using the TX hash.</p>
         <label for="deposit-network">Network</label>
         <select id="deposit-network" required><option value="BNB">USDT · BNB Smart Chain (BEP-20)</option><option value="TRC20">USDT · TRON (TRC-20)</option><option value="BTC">BTC · Bitcoin (not USDT)</option></select>
         <div class="deposit-address-box" id="deposit-address-box">
@@ -1018,7 +1001,6 @@
         <div id="admin-user-details"></div>
       </section>
     </dialog>
-    <script src="https://js.stripe.com/v3/" defer></script>
     <script type="module" src="./script.js"></script>
 
 
