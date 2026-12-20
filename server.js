@@ -1085,7 +1085,9 @@ async function fullState(env, user, request) {
 let persistedMarketHistoryAt = 0;
 let persistedMarketHistoryData = null;
 let persistedMarketHistoryPromise = null;
-let schemaPromise; let automaticApprovalSchemaReady = false; let scheduledApprovalTask = null;
+let schemaPromise; let automaticApprovalSchemaReady = false; let scheduledApprovalTask = null; let stripeTestSchemaPromise; let stripeTestFxCache = null;
+const fiatUsdRateCache = new Map();
+const SUPPORTED_FIAT_CURRENCIES = Object.freeze(['EUR','GBP','CHF','DKK','SEK','NOK','ISK','CZK','HUF','PLN','RON','ALL','BAM','MKD','MDL','RUB','BYN','RSD','UAH']);
 
 const workerHandler = {
   async fetch(request, env) {
@@ -1457,6 +1459,10 @@ const workerHandler = {
     try { await env.DB.prepare("ALTER TABLE users ADD COLUMN last_login_at INTEGER").run(); } catch {}
     try { await env.DB.prepare("ALTER TABLE deposits ADD COLUMN deposit_address TEXT NOT NULL DEFAULT ''").run(); } catch {}
     try { await env.DB.prepare("ALTER TABLE deposits ADD COLUMN transfer_status TEXT NOT NULL DEFAULT 'pending'").run(); } catch {}
+    try { await env.DB.prepare("ALTER TABLE deposits ADD COLUMN fiat_amount REAL NOT NULL DEFAULT 0").run(); } catch {}
+    try { await env.DB.prepare("ALTER TABLE deposits ADD COLUMN fiat_currency TEXT NOT NULL DEFAULT ''").run(); } catch {}
+    try { await env.DB.prepare("ALTER TABLE deposits ADD COLUMN fx_rate REAL NOT NULL DEFAULT 0").run(); } catch {}
+    try { await env.DB.prepare("ALTER TABLE deposits ADD COLUMN fx_date TEXT NOT NULL DEFAULT ''").run(); } catch {}
     try { await env.DB.prepare("ALTER TABLE withdrawals ADD COLUMN transfer_status TEXT NOT NULL DEFAULT 'pending'").run(); } catch {}
     try { await env.DB.prepare("ALTER TABLE withdrawals ADD COLUMN auto_transfer_at INTEGER NOT NULL DEFAULT 0").run(); } catch {}
     try { await env.DB.prepare("ALTER TABLE withdrawals ADD COLUMN auto_transfer_override INTEGER NOT NULL DEFAULT 0").run(); } catch {}
@@ -1595,7 +1601,15 @@ const workerHandler = {
       if (method === "POST" && adminSupportMessagesMatch) return await adminSupportReply(request, env, Number(adminSupportMessagesMatch[1]));
       const adminSupportThreadMatch = pathName.match(/^\/api\/admin\/support\/(\d+)$/);
       if (method === "GET" && adminSupportThreadMatch) return await adminSupportThread(request, env, Number(adminSupportThreadMatch[1]));
+      if (method === "GET" && pathName === "/api/test/stripe/rates") return await stripeTestRates(request, env);
+      if (method === "GET" && pathName === "/api/test/stripe/balance") return await stripeTestBalance(request, env);
+      if (method === "POST" && pathName === "/api/test/stripe/deposit") return await simulateStripeTestDeposit(request, env);
       if (method === "POST" && pathName === "/api/deposit") return await deposit(request, env);
+      if (method === "POST" && pathName === "/api/fiat-deposit") return await createFiatDeposit(request, env);
+      if (method === "GET" && pathName === "/api/fiat/rates") return await fiatDepositRates(request, env);
+      if (method === "GET" && pathName === "/api/fiat/payment-config") return fiatPaymentConfig();
+      if (method === "POST" && pathName === "/api/fiat/payment-intent") return await createStripeFiatIntent(request, env);
+      if (method === "POST" && pathName === "/api/fiat/payment-confirm") return await confirmStripeFiatPayment(request, env);
       if (method === "POST" && pathName === "/api/promoter/skip") return await skipPromoterPackages(request, env);
       if (method === "POST" && pathName === "/api/promoter/upgrade") return await upgradePromoterAccount(request, env);
       if (method === "POST" && pathName === "/api/invest") return Response.json({ error: "I vecchi piani a rendimento fisso non accettano nuovi investimenti. Usa i portafogli market con valore variabile." }, { status: 410 });
@@ -2297,6 +2311,155 @@ async function skipPromoterPackages(request, env) {
   if (pending) return bad("Un pagamento pacchetto è già in revisione; non è possibile saltare la scelta.");
   await env.DB.prepare("UPDATE users SET account_type = 'simple' WHERE id = ? AND account_type = 'promoter'").bind(user.id).run();
   return Response.json({ ok: true });
+}
+
+async function ensureStripeTestTable(env) {
+  if (!stripeTestSchemaPromise) stripeTestSchemaPromise = env.DB.exec(
+    "CREATE TABLE IF NOT EXISTS stripe_test_deposits (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, currency TEXT NOT NULL CHECK(currency IN ('EUR','USD')), fiat_amount REAL NOT NULL, usdt_amount REAL NOT NULL, fx_rate REAL NOT NULL, status TEXT NOT NULL DEFAULT 'simulated_succeeded', created_at INTEGER NOT NULL, UNIQUE(user_id, idempotency_key)); CREATE INDEX IF NOT EXISTS stripe_test_deposits_user_date ON stripe_test_deposits(user_id, created_at DESC);"
+  ).catch(error => { stripeTestSchemaPromise = null; throw error; });
+  await stripeTestSchemaPromise;
+}
+async function getStripeTestEurUsd() {
+  if (stripeTestFxCache && Date.now() - stripeTestFxCache.fetchedAt < 300000) return stripeTestFxCache;
+  const response = await fetch('https://api.frankfurter.app/latest?from=EUR&to=USD', { signal: AbortSignal.timeout(7000) });
+  if (!response.ok) throw new Error('Reference FX service unavailable: ' + response.status);
+  const data = await response.json(), rate = Number(data?.rates?.USD);
+  if (!Number.isFinite(rate) || rate < 0.5 || rate > 2) throw new Error('Invalid reference FX rate');
+  stripeTestFxCache = { eurUsd: rate, date: String(data.date || ''), source: 'ECB reference rate via Frankfurter', fetchedAt: Date.now() };
+  return stripeTestFxCache;
+}
+
+async function getFiatUsdRate(currency) {
+  const code = String(currency || '').toUpperCase();
+  if (!SUPPORTED_FIAT_CURRENCIES.includes(code)) throw new Error('Unsupported fiat currency.');
+  if (code === 'USD') return { usdRate: 1, date: new Date().toISOString().slice(0, 10), source: 'USD reference' };
+  if (code === 'EUR') { const fx = await getStripeTestEurUsd(); return { usdRate: fx.eurUsd, date: fx.date, source: fx.source }; }
+  const cached = fiatUsdRateCache.get(code);
+  if (cached && Date.now() - cached.fetchedAt < 900000) return cached;
+  const response = await fetch('https://open.er-api.com/v6/latest/' + encodeURIComponent(code), { signal: AbortSignal.timeout(7000) });
+  if (!response.ok) throw new Error('Reference FX service unavailable.');
+  const data = await response.json(), rate = Number(data?.rates?.USD);
+  if (data?.result !== 'success' || !Number.isFinite(rate) || rate <= 0) throw new Error('The reference exchange rate is temporarily unavailable. Please try again.');
+  const result = { usdRate: rate, date: String(data.time_last_update_utc || new Date().toISOString()).slice(0, 16), source: 'ExchangeRate-API reference rate', fetchedAt: Date.now() };
+  fiatUsdRateCache.set(code, result);
+  return result;
+}
+
+async function fiatDepositRates(request, env) {
+  await authed(request, env);
+  const currency = new URL(request.url).searchParams.get('currency') || '';
+  try { return Response.json(await getFiatUsdRate(currency), { headers: { 'Cache-Control': 'no-store' } }); }
+  catch (error) { return Response.json({ error: error.message || 'The reference exchange rate is temporarily unavailable.' }, { status: 503 }); }
+}
+
+function fiatPaymentConfig() {
+  const enabled = Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_PUBLISHABLE_KEY);
+  return Response.json({ enabled, publishableKey: enabled ? process.env.STRIPE_PUBLISHABLE_KEY : '' }, { headers: { 'Cache-Control': 'no-store' } });
+}
+async function stripeTestRates(request, env) {
+  await authed(request, env);
+  try { return Response.json(await getStripeTestEurUsd(), { headers: { 'Cache-Control': 'no-store' } }); }
+  catch { return Response.json({ error: 'The reference exchange rate is temporarily unavailable. Please try again.' }, { status: 503 }); }
+}
+async function stripeTestBalance(request, env) {
+  const user = await authed(request, env);
+  await ensureStripeTestTable(env);
+  const [total, payments] = await Promise.all([
+    env.DB.prepare('SELECT COALESCE(SUM(usdt_amount),0) AS total FROM stripe_test_deposits WHERE user_id = ?').bind(user.id).first(),
+    env.DB.prepare('SELECT id, currency, fiat_amount, usdt_amount, fx_rate, status, created_at FROM stripe_test_deposits WHERE user_id = ? ORDER BY id DESC LIMIT 20').bind(user.id).all()
+  ]);
+  return Response.json({ testBalance: Number(total?.total || 0), payments: payments.results || [], mode: 'simulation' }, { headers: { 'Cache-Control': 'no-store' } });
+}
+async function simulateStripeTestDeposit(request, env) {
+  const user = await authed(request, env), body = await request.json().catch(() => ({}));
+  const currency = String(body.currency || '').toUpperCase(), fiatAmount = Number(body.amount), idempotencyKey = String(body.idempotencyKey || '');
+  if (!['EUR', 'USD'].includes(currency) || !Number.isFinite(fiatAmount) || fiatAmount < 1 || fiatAmount > 10000) return bad('The fiat amount must be between 1 and 10000.');
+  if (!/^[a-f0-9-]{36}$/i.test(idempotencyKey)) return bad('Invalid test payment reference.');
+  let fxRate = 1;
+  if (currency === 'EUR') {
+    try { fxRate = (await getStripeTestEurUsd()).eurUsd; }
+    catch { return Response.json({ error: 'The reference exchange rate is temporarily unavailable. Please try again.' }, { status: 503 }); }
+  }
+  const roundedFiat = Number(fiatAmount.toFixed(2)), usdtAmount = Number((roundedFiat * fxRate).toFixed(2)), createdAt = Date.now();
+  await ensureStripeTestTable(env);
+  await env.DB.prepare("INSERT OR IGNORE INTO stripe_test_deposits (user_id, idempotency_key, currency, fiat_amount, usdt_amount, fx_rate, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'simulated_succeeded', ?)").bind(user.id, idempotencyKey, currency, roundedFiat, usdtAmount, fxRate, createdAt).run();
+  const payment = await env.DB.prepare('SELECT id, currency, fiat_amount, usdt_amount, fx_rate, status, created_at FROM stripe_test_deposits WHERE user_id = ? AND idempotency_key = ?').bind(user.id, idempotencyKey).first();
+  if (!payment) return Response.json({ error: 'Simulation service unavailable. Please try again.' }, { status: 503 });
+  const total = await env.DB.prepare('SELECT COALESCE(SUM(usdt_amount),0) AS total FROM stripe_test_deposits WHERE user_id = ?').bind(user.id).first();
+  return Response.json({ ok: true, simulated: true, payment, usdtAmount: Number(payment.usdt_amount), testBalance: Number(total?.total || 0) }, { headers: { 'Cache-Control': 'no-store' } });
+}
+
+async function createFiatDeposit(request, env) {
+  const user = await authed(request, env), body = await request.json().catch(() => ({}));
+  const currency = String(body.currency || 'EUR').toUpperCase(), fiatAmount = Number(body.amount);
+  if (!SUPPORTED_FIAT_CURRENCIES.includes(currency)) return bad('Unsupported fiat currency.');
+  if (!Number.isFinite(fiatAmount) || fiatAmount < 1 || fiatAmount > 10000 || (currency === 'ISK' && !Number.isInteger(fiatAmount))) return bad('The bank transfer amount must be between 1 and 10000 in the selected currency.');
+  const roundedFiat = Number(fiatAmount.toFixed(2));
+  let fx;
+  try { fx = await getFiatUsdRate(currency); }
+  catch (error) { return Response.json({ error: error.message || 'The reference exchange rate is temporarily unavailable. Please try again.' }, { status: 503 }); }
+  const usdtAmount = Number((Math.round(roundedFiat * Number(fx.usdRate) * 100) / 100).toFixed(2));
+  const minimums = await readPaymentMinimums(env);
+  if (usdtAmount < Number(minimums.deposit || 0)) return bad('The requested amount is below the minimum deposit.');
+  const pending = await env.DB.prepare("SELECT id FROM deposits WHERE user_id = ? AND status = 'pending' AND net = 'SEPA' LIMIT 1").bind(user.id).first();
+  if (pending) return bad('You already have a pending SEPA bank transfer request.');
+  await accrue(env, user.id);
+  const now = Date.now();
+  const paymentReference = 'VELA-' + now.toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO deposits (user_id, amount, net, date, status, tx_reference, deposit_address, transfer_status, purpose, fiat_amount, fiat_currency, fx_rate, fx_date) VALUES (?, ?, 'SEPA', ?, 'pending', ?, 'BE62905029803861', 'pending', 'deposit', ?, ?, ?, ?)").bind(user.id, usdtAmount, now, paymentReference, roundedFiat, currency, Number(fx.usdRate), String(fx.date || '')),
+    env.DB.prepare("INSERT INTO notifications (user_id, kind, title, message, created_at) VALUES (?, 'transaction', ?, ?, ?)").bind(user.id, 'Fiat bank transfer request', 'Your fiat bank transfer request is pending. USDT will be credited only after an administrator confirms receipt.', now),
+  ]);
+  await recordAntifraudEvent(request, env, user, 'deposit', paymentReference);
+  return Response.json({ ok: true, status: 'pending', fiatDeposit: true, paymentReference, fiatAmount: roundedFiat, fiatCurrency: currency, usdtAmount, fxRate: Number(fx.usdRate), fxDate: String(fx.date || '') });
+}
+
+async function createStripeFiatIntent(request, env) {
+  const user = await authed(request, env), body = await request.json().catch(() => ({}));
+  const secret = process.env.STRIPE_SECRET_KEY, publishable = process.env.STRIPE_PUBLISHABLE_KEY;
+  if (!secret || !publishable) return Response.json({ error: 'Online payment is not configured yet.' }, { status: 503 });
+  const currency = String(body.currency || '').toUpperCase(), amount = Number(body.amount);
+  if (!SUPPORTED_FIAT_CURRENCIES.includes(currency)) return bad('Unsupported fiat currency.');
+  if (!Number.isFinite(amount) || amount < 1 || amount > 10000 || (currency === 'ISK' && !Number.isInteger(amount))) return bad('Enter an amount between 1 and 10000 in the selected currency.');
+  let fx;
+  try { fx = await getFiatUsdRate(currency); } catch (error) { return Response.json({ error: error.message || 'The reference exchange rate is temporarily unavailable.' }, { status: 503 }); }
+  const roundedFiat = Number(amount.toFixed(2)), usdAmount = Number((roundedFiat * fx.usdRate).toFixed(2));
+  const minimums = await readPaymentMinimums(env);
+  if (usdAmount < Number(minimums.deposit || 0)) return bad('The requested amount is below the minimum deposit.');
+  const decimals = currency === 'ISK' ? 0 : 2, minorAmount = Math.round(roundedFiat * (decimals ? 100 : 1));
+  if (minorAmount < 1) return bad('The amount is too small for this currency.');
+  const form = new URLSearchParams({ amount: String(minorAmount), currency: currency.toLowerCase(), 'automatic_payment_methods[enabled]': 'true', 'metadata[user_id]': String(user.id), 'metadata[fiat_currency]': currency, 'metadata[fiat_amount]': roundedFiat.toFixed(2), 'metadata[usd_amount]': usdAmount.toFixed(2), 'metadata[fx_rate]': Number(fx.usdRate).toPrecision(12), 'metadata[fx_date]': String(fx.date || '') });
+  const response = await fetch('https://api.stripe.com/v1/payment_intents', { method: 'POST', headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/x-www-form-urlencoded' }, body: form, signal: AbortSignal.timeout(15000) });
+  const intent = await response.json().catch(() => ({}));
+  if (!response.ok || !intent.client_secret) return Response.json({ error: intent.error?.message || 'Unable to start secure payment.' }, { status: 502 });
+  return Response.json({ clientSecret: intent.client_secret, publishableKey: publishable, amount: roundedFiat, currency, usdAmount, fxRate: Number(fx.usdRate) }, { headers: { 'Cache-Control': 'no-store' } });
+}
+
+async function confirmStripeFiatPayment(request, env) {
+  const user = await authed(request, env), body = await request.json().catch(() => ({}));
+  const secret = process.env.STRIPE_SECRET_KEY, intentId = String(body.paymentIntentId || '');
+  if (!secret) return Response.json({ error: 'Online payment is not configured yet.' }, { status: 503 });
+  if (!/^pi_[A-Za-z0-9]+$/.test(intentId)) return bad('Invalid payment reference.');
+  const response = await fetch('https://api.stripe.com/v1/payment_intents/' + encodeURIComponent(intentId), { headers: { Authorization: 'Bearer ' + secret }, signal: AbortSignal.timeout(15000) });
+  const intent = await response.json().catch(() => ({}));
+  if (!response.ok) return Response.json({ error: 'Unable to verify the payment with the provider.' }, { status: 502 });
+  const meta = intent.metadata || {}, currency = String(meta.fiat_currency || '').toUpperCase(), fiatAmount = Number(meta.fiat_amount), usdtAmount = Number(meta.usd_amount), fxRate = Number(meta.fx_rate);
+  const decimals = currency === 'ISK' ? 0 : 2, expectedMinor = Math.round(fiatAmount * (decimals ? 100 : 1));
+  if (intent.status !== 'succeeded' || String(meta.user_id) !== String(user.id) || !SUPPORTED_FIAT_CURRENCIES.includes(currency) || intent.currency !== currency.toLowerCase() || Number(intent.amount_received || intent.amount) !== expectedMinor || !(fiatAmount >= 1 && fiatAmount <= 10000) || !(usdtAmount > 0) || !(fxRate > 0)) return Response.json({ error: 'Payment has not been verified as completed for this account.' }, { status: 409 });
+  const txReference = 'STRIPE_' + intent.id;
+  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS deposits_stripe_tx_unique ON deposits(tx_reference) WHERE net = 'STRIPE'").run();
+  const existing = await env.DB.prepare('SELECT id, status FROM deposits WHERE user_id = ? AND tx_reference = ? LIMIT 1').bind(user.id, txReference).first();
+  if (existing) return Response.json({ ok: true, status: existing.status, fiatCurrency: currency, fiatAmount, usdtAmount, alreadyRecorded: true });
+  const minimums = await readPaymentMinimums(env);
+  if (usdtAmount < Number(minimums.deposit || 0)) return bad('The verified payment is below the minimum deposit.');
+  await accrue(env, user.id);
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO deposits (user_id, amount, net, date, status, tx_reference, deposit_address, transfer_status, purpose, fiat_amount, fiat_currency, fx_rate, fx_date) VALUES (?, ?, 'STRIPE', ?, 'pending', ?, 'Stripe', 'received', 'deposit', ?, ?, ?, ?)").bind(user.id, usdtAmount, now, txReference, fiatAmount, currency, fxRate, String(meta.fx_date || '')),
+    env.DB.prepare("INSERT INTO notifications (user_id, kind, title, message, created_at) VALUES (?, 'transaction', ?, ?, ?)").bind(user.id, 'Online fiat payment received', 'Your payment provider confirmed the payment. The deposit is awaiting account review.', now),
+  ]);
+  await recordAntifraudEvent(request, env, user, 'deposit', txReference);
+  return Response.json({ ok: true, status: 'pending', fiatCurrency: currency, fiatAmount, usdtAmount });
 }
 
 async function deposit(request, env) {
@@ -4334,8 +4497,15 @@ async function markDepositReceived(request, env) {
   const body = await request.json().catch(() => ({}));
   const id = Number(body.id);
   if (!Number.isInteger(id) || id < 1) return bad("Richiesta di deposito non valida.");
+  const pendingDeposit = await env.DB.prepare("SELECT net, fiat_amount FROM deposits WHERE id = ? AND status = 'pending'").bind(id).first();
+  const fiatDeposit = pendingDeposit?.net === "SEPA" && Number(pendingDeposit?.fiat_amount) > 0;
   const result = await env.DB.prepare("UPDATE deposits SET transfer_status = 'received' WHERE id = ? AND status = 'pending' AND transfer_status != 'received'").bind(id).run();
   if (!result.meta?.changes) return bad("Il deposito non è più in attesa o è già stato contrassegnato come ricevuto.");
+  if (fiatDeposit) {
+    const finalized = await runAutomaticRequestDecision(request, env, "deposit", id, "approve");
+    if (!finalized.ok) return finalized;
+    return Response.json({ ok: true, transferStatus: "received", automaticDecision: "approved", automaticApprovalScheduled: false, fiatDeposit: true });
+  }
   if (await readAutomaticWithdrawalDecisions(env)) {
     const delay = await readAutomaticApprovalDelayHours(env);
     if (delay === 0) {
