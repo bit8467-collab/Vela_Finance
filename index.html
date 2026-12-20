@@ -777,18 +777,20 @@
         <section class="stripe-test-panel" id="bank-transfer-panel" aria-labelledby="stripe-test-title">
           <div class="stripe-test-heading"><span class="test-mode-pill">FIAT DEPOSIT</span><h3 id="stripe-test-title">Fiat deposit</h3></div>
           <label for="fiat-payment-method">Payment method</label>
-          <select id="fiat-payment-method"><option value="bank">Bank transfer · manual review</option><option value="online" id="online-payment-option">Online payment · PayPal, Google Pay, Apple Pay</option></select>
-          <p class="small-note" id="fiat-payment-config-note" hidden>Online payments are unavailable until the payment gateway is configured.</p>
+          <select id="fiat-payment-method"><option value="stripe-bank">SEPA bank transfer · Stripe</option><option value="online" id="online-payment-option">Card or wallet · Stripe</option></select>
+          <p class="small-note" id="fiat-payment-config-note" hidden>Stripe SEPA transfers require a webhook endpoint and signing secret.</p>
           <div class="stripe-test-fields"><label for="stripe-test-currency">Fiat currency</label><select id="stripe-test-currency">
             <option value="EUR">EUR · Euro</option><option value="GBP">GBP · British pound</option><option value="CHF">CHF · Swiss franc</option><option value="DKK">DKK · Danish krone</option><option value="SEK">SEK · Swedish krona</option><option value="NOK">NOK · Norwegian krone</option><option value="ISK">ISK · Icelandic króna</option><option value="CZK">CZK · Czech koruna</option><option value="HUF">HUF · Hungarian forint</option><option value="PLN">PLN · Polish złoty</option><option value="RON">RON · Romanian leu</option><option value="ALL">ALL · Albanian lek</option><option value="BAM">BAM · Convertible mark</option><option value="MKD">MKD · Macedonian denar</option><option value="MDL">MDL · Moldovan leu</option><option value="RUB">RUB · Russian ruble</option><option value="BYN">BYN · Belarusian ruble</option><option value="RSD">RSD · Serbian dinar</option><option value="UAH">UAH · Ukrainian hryvnia</option>
           </select><label for="stripe-test-amount">Deposit amount</label><input id="stripe-test-amount" type="number" inputmode="decimal" min="1" max="10000" step="0.01" placeholder="Min. 1.00" autocomplete="off"></div>
           <p class="stripe-test-quote" id="stripe-test-quote" aria-live="polite">Enter an amount to estimate the USDT credit.</p>
           <p class="small-note" id="fiat-rate-note">Indicative exchange rate. The final USD equivalent is fixed when the request is created.</p>
-          <div id="bank-transfer-details"><p class="small-note">For EUR transfers, send funds to the SEPA account below. For other currencies, confirm the receiving currency and any bank conversion fees with your bank before sending. No USDT is credited until receipt is verified.</p>
-          <p class="stripe-test-balance"><strong>Beneficiary:</strong> Servizii web<br><strong>IBAN:</strong> BE62905029803861</p>
-          <p class="stripe-test-quote" id="bank-transfer-reference" role="status" aria-live="polite" hidden></p>
-          <button class="primary-button" id="stripe-test-pay" type="button">Create bank transfer request</button>
-          <p class="form-error" id="stripe-test-status" role="status" aria-live="polite"></p></div>
+          <div id="stripe-bank-panel"><p class="small-note">Stripe generates bank details for this EUR SEPA transfer. Send the exact amount shown; your deposit is recorded after Stripe confirms receipt.</p>
+            <button class="primary-button" id="stripe-bank-prepare-button" type="button">Generate Stripe bank details</button>
+            <div id="stripe-bank-instructions" hidden>
+              <p class="stripe-test-balance"><strong>Beneficiary:</strong> <span id="stripe-bank-beneficiary"></span><br><strong>Bank:</strong> <span id="stripe-bank-name"></span><br><strong>IBAN:</strong> <span id="stripe-bank-iban"></span><br><strong>BIC:</strong> <span id="stripe-bank-bic"></span><br><strong>Payment reference:</strong> <span id="stripe-bank-reference"></span></p>
+              <a class="text-button" id="stripe-hosted-instructions" target="_blank" rel="noopener noreferrer" hidden>Open Stripe-hosted transfer instructions</a>
+              <p class="form-error" id="stripe-bank-status" role="status" aria-live="polite"></p>
+            </div></div>
           <div id="stripe-online-panel" hidden><p class="small-note">Secure payment methods depend on your location, browser and payment-provider configuration.</p><button class="primary-button" id="stripe-prepare-button" type="button">Continue to secure payment</button><div id="stripe-payment-element"></div><button class="primary-button" id="stripe-pay-button" type="button" hidden>Pay securely</button><p class="form-error" id="stripe-payment-status" role="status" aria-live="polite"></p></div>
         </section>
         <p class="modal-copy">Crypto deposits remain available below. Choose the exact network and send only the indicated asset.</p>
