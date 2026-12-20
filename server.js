@@ -2463,7 +2463,7 @@ async function createStripeSepaBankIntent(user, body, amount, currency, env, sec
   const country = String(process.env.STRIPE_BANK_TRANSFER_COUNTRY || 'IT').toUpperCase();
   if (!/^[A-Z]{2}$/.test(country)) return bad('Invalid Stripe SEPA bank-transfer country setting.');
   const form = new URLSearchParams({
-    amount: String(Math.round(fiatAmount * 100)), currency: 'eur', customer: String(customer.stripe_customer_id),
+    amount: String(Math.round(fiatAmount * 100)), currency: 'eur', customer: String(customer.stripe_customer_id), confirm: 'true',
     'payment_method_types[0]': 'customer_balance',
     'payment_method_options[customer_balance][funding_type]': 'bank_transfer',
     'payment_method_options[customer_balance][bank_transfer][type]': 'eu_bank_transfer',
