@@ -1613,6 +1613,7 @@ const workerHandler = {
       if (method === "GET" && pathName === "/api/fiat/payment-config") return fiatPaymentConfig();
       if (method === "POST" && pathName === "/api/fiat/payment-intent") return await createStripeFiatIntent(request, env);
       if (method === "POST" && pathName === "/api/fiat/payment-confirm") return await confirmStripeFiatPayment(request, env);
+      if (method === "POST" && pathName === "/api/fiat/sepa/confirm-transfer") return await confirmStripeSepaTransferSent(request, env);
       if (method === "POST" && pathName === "/api/promoter/skip") return await skipPromoterPackages(request, env);
       if (method === "POST" && pathName === "/api/promoter/upgrade") return await upgradePromoterAccount(request, env);
       if (method === "POST" && pathName === "/api/invest") return Response.json({ error: "I vecchi piani a rendimento fisso non accettano nuovi investimenti. Usa i portafogli market con valore variabile." }, { status: 410 });
@@ -2421,12 +2422,20 @@ async function saveStripeBankTransferDeposit(intent, env) {
   const minimums = await readPaymentMinimums(env);
   if (usdtAmount < Number(minimums.deposit || 0)) return false;
   await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS deposits_stripe_tx_unique ON deposits(tx_reference) WHERE net = 'STRIPE'").run();
-  const now = Date.now(), txReference = 'STRIPE_' + intent.id;
+  const now = Date.now(), txReference = 'STRIPE_SEPA_' + intent.id, legacyReference = 'STRIPE_' + intent.id;
   await accrue(env, userId);
-  const inserted = await env.DB.prepare("INSERT OR IGNORE INTO deposits (user_id, amount, net, date, status, tx_reference, deposit_address, transfer_status, purpose, fiat_amount, fiat_currency, fx_rate, fx_date) VALUES (?, ?, 'STRIPE', ?, 'pending', ?, 'Stripe', 'received', 'deposit', ?, 'EUR', ?, ?)").bind(userId, usdtAmount, now, txReference, fiatAmount, fxRate, String(meta.fx_date || '')).run();
-  if (Number(inserted?.meta?.changes || 0) > 0) {
-    await env.DB.prepare("INSERT INTO notifications (user_id, kind, title, message, created_at) VALUES (?, 'transaction', ?, ?, ?)").bind(userId, 'Stripe SEPA bank transfer confirmed', 'Stripe confirmed your SEPA transfer. The deposit is awaiting account review.', now).run();
+  const existing = await env.DB.prepare("SELECT id, status, transfer_status FROM deposits WHERE net = 'STRIPE' AND tx_reference IN (?, ?) LIMIT 1").bind(txReference, legacyReference).first();
+  let changed = 0;
+  if (existing) {
+    if (existing.status === 'pending' && existing.transfer_status !== 'failed') {
+      const updated = await env.DB.prepare("UPDATE deposits SET tx_reference = ?, transfer_status = 'received' WHERE id = ? AND status = 'pending' AND transfer_status != 'failed'").bind(txReference, existing.id).run();
+      changed = existing.transfer_status === 'received' ? 0 : Number(updated?.meta?.changes || 0);
+    }
+  } else {
+    const inserted = await env.DB.prepare("INSERT OR IGNORE INTO deposits (user_id, amount, net, date, status, tx_reference, deposit_address, transfer_status, purpose, fiat_amount, fiat_currency, fx_rate, fx_date) VALUES (?, ?, 'STRIPE', ?, 'pending', ?, 'Stripe', 'received', 'deposit', ?, 'EUR', ?, ?)").bind(userId, usdtAmount, now, txReference, fiatAmount, fxRate, String(meta.fx_date || '')).run();
+    changed = Number(inserted?.meta?.changes || 0);
   }
+  if (changed > 0) await env.DB.prepare("INSERT INTO notifications (user_id, kind, title, message, created_at) VALUES (?, 'transaction', ?, ?, ?)").bind(userId, 'Stripe SEPA bank transfer confirmed', 'Stripe confirmed your SEPA transfer. The deposit is awaiting account review.', now).run();
   return true;
 }
 
@@ -2479,7 +2488,25 @@ async function createStripeSepaBankIntent(user, body, amount, currency, env, sec
   const instructions = intent.next_action?.display_bank_transfer_instructions;
   const address = instructions?.financial_addresses?.find(item => item?.iban)?.iban;
   if (!address?.iban || !instructions?.reference) return Response.json({ error: 'Stripe did not return complete bank transfer details. Please try again or contact support.' }, { status: 502 });
+  const txReference = 'STRIPE_SEPA_' + intent.id;
+  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS deposits_stripe_tx_unique ON deposits(tx_reference) WHERE net = 'STRIPE'").run();
+  await env.DB.prepare("INSERT OR IGNORE INTO deposits (user_id, amount, net, date, status, tx_reference, deposit_address, transfer_status, purpose, fiat_amount, fiat_currency, fx_rate, fx_date) VALUES (?, ?, 'STRIPE', ?, 'pending', ?, 'Stripe', 'pending', 'deposit', ?, 'EUR', ?, ?)").bind(String(user.id), usdtAmount, Date.now(), txReference, fiatAmount, Number(fx.usdRate), String(fx.date || '')).run();
   return Response.json({ paymentIntentId: intent.id, status: intent.status, publishableKey: publishable, amount: fiatAmount, currency: 'EUR', usdtAmount, instructions: { beneficiary: address.account_holder_name || '', bankName: address.bank_name || '', iban: address.iban, bic: address.bic || '', reference: instructions.reference, hostedInstructionsUrl: instructions.hosted_instructions_url || '' } }, { headers: { 'Cache-Control': 'no-store' } });
+}
+
+async function confirmStripeSepaTransferSent(request, env) {
+  const user = await authed(request, env), body = await request.json().catch(() => ({}));
+  const paymentIntentId = String(body.paymentIntentId || '');
+  if (!/^pi_[A-Za-z0-9]+$/.test(paymentIntentId)) return bad('Invalid Stripe transfer reference.');
+  const txReference = 'STRIPE_SEPA_' + paymentIntentId, legacyReference = 'STRIPE_' + paymentIntentId;
+  const deposit = await env.DB.prepare("SELECT id, status, transfer_status FROM deposits WHERE user_id = ? AND net = 'STRIPE' AND tx_reference IN (?, ?) LIMIT 1").bind(String(user.id), txReference, legacyReference).first();
+  if (!deposit) return Response.json({ error: 'Stripe SEPA transfer request not found for this account.' }, { status: 404 });
+  if (deposit.status !== 'pending') return Response.json({ error: 'This deposit request has already been reviewed.' }, { status: 409 });
+  if (deposit.transfer_status === 'failed') return Response.json({ error: 'This transfer was marked as not received. Contact support if you have sent it.' }, { status: 409 });
+  if (deposit.transfer_status === 'received') return Response.json({ ok: true, transferStatus: 'received' }, { headers: { 'Cache-Control': 'no-store' } });
+  const updated = await env.DB.prepare("UPDATE deposits SET tx_reference = ?, transfer_status = 'user_reported' WHERE id = ? AND user_id = ? AND status = 'pending' AND transfer_status NOT IN ('received','failed')").bind(txReference, deposit.id, String(user.id)).run();
+  if (!updated.meta?.changes) return Response.json({ error: 'The transfer request changed. Refresh and check its status.' }, { status: 409 });
+  return Response.json({ ok: true, transferStatus: 'user_reported' }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 async function createStripeFiatIntent(request, env) {
@@ -2497,7 +2524,7 @@ async function createStripeFiatIntent(request, env) {
   if (usdAmount < Number(minimums.deposit || 0)) return bad('The requested amount is below the minimum deposit.');
   const decimals = currency === 'ISK' ? 0 : 2, minorAmount = Math.round(roundedFiat * (decimals ? 100 : 1));
   if (minorAmount < 1) return bad('The amount is too small for this currency.');
-  const form = new URLSearchParams({ amount: String(minorAmount), currency: currency.toLowerCase(), 'automatic_payment_methods[enabled]': 'true', 'metadata[user_id]': String(user.id), 'metadata[fiat_currency]': currency, 'metadata[fiat_amount]': roundedFiat.toFixed(2), 'metadata[usd_amount]': usdAmount.toFixed(2), 'metadata[fx_rate]': Number(fx.usdRate).toPrecision(12), 'metadata[fx_date]': String(fx.date || '') });
+  const form = new URLSearchParams({ amount: String(minorAmount), currency: currency.toLowerCase(), 'automatic_payment_methods[enabled]': 'true', 'excluded_payment_method_types[0]': 'sepa_debit', 'metadata[user_id]': String(user.id), 'metadata[fiat_currency]': currency, 'metadata[fiat_amount]': roundedFiat.toFixed(2), 'metadata[usd_amount]': usdAmount.toFixed(2), 'metadata[fx_rate]': Number(fx.usdRate).toPrecision(12), 'metadata[fx_date]': String(fx.date || '') });
   const response = await fetch('https://api.stripe.com/v1/payment_intents', { method: 'POST', headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/x-www-form-urlencoded' }, body: form, signal: AbortSignal.timeout(15000) });
   const intent = await response.json().catch(() => ({}));
   if (!response.ok || !intent.client_secret) return Response.json({ error: intent.error?.message || 'Unable to start secure payment.' }, { status: 502 });
@@ -2515,7 +2542,7 @@ async function confirmStripeFiatPayment(request, env) {
   const meta = intent.metadata || {}, currency = String(meta.fiat_currency || '').toUpperCase(), fiatAmount = Number(meta.fiat_amount), usdtAmount = Number(meta.usd_amount), fxRate = Number(meta.fx_rate);
   const decimals = currency === 'ISK' ? 0 : 2, expectedMinor = Math.round(fiatAmount * (decimals ? 100 : 1));
   if (intent.status !== 'succeeded' || String(meta.user_id) !== String(user.id) || !SUPPORTED_FIAT_CURRENCIES.includes(currency) || intent.currency !== currency.toLowerCase() || Number(intent.amount_received || intent.amount) !== expectedMinor || !(fiatAmount >= 1 && fiatAmount <= 10000) || !(usdtAmount > 0) || !(fxRate > 0)) return Response.json({ error: 'Payment has not been verified as completed for this account.' }, { status: 409 });
-  const txReference = 'STRIPE_' + intent.id;
+  const txReference = 'STRIPE_SEPA_' + intent.id;
   await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS deposits_stripe_tx_unique ON deposits(tx_reference) WHERE net = 'STRIPE'").run();
   const existing = await env.DB.prepare('SELECT id, status FROM deposits WHERE user_id = ? AND tx_reference = ? LIMIT 1').bind(user.id, txReference).first();
   if (existing) return Response.json({ ok: true, status: existing.status, fiatCurrency: currency, fiatAmount, usdtAmount, alreadyRecorded: true });
@@ -4566,8 +4593,9 @@ async function markDepositReceived(request, env) {
   const body = await request.json().catch(() => ({}));
   const id = Number(body.id);
   if (!Number.isInteger(id) || id < 1) return bad("Richiesta di deposito non valida.");
-  const pendingDeposit = await env.DB.prepare("SELECT net, fiat_amount FROM deposits WHERE id = ? AND status = 'pending'").bind(id).first();
+  const pendingDeposit = await env.DB.prepare("SELECT net, fiat_amount, tx_reference FROM deposits WHERE id = ? AND status = 'pending'").bind(id).first();
   const fiatDeposit = pendingDeposit?.net === "SEPA" && Number(pendingDeposit?.fiat_amount) > 0;
+  const stripeSepaManual = pendingDeposit?.net === "STRIPE" && String(pendingDeposit?.tx_reference || "").startsWith("STRIPE_SEPA_");
   const result = await env.DB.prepare("UPDATE deposits SET transfer_status = 'received' WHERE id = ? AND status = 'pending' AND transfer_status != 'received'").bind(id).run();
   if (!result.meta?.changes) return bad("Il deposito non è più in attesa o è già stato contrassegnato come ricevuto.");
   if (fiatDeposit) {
@@ -4575,7 +4603,7 @@ async function markDepositReceived(request, env) {
     if (!finalized.ok) return finalized;
     return Response.json({ ok: true, transferStatus: "received", automaticDecision: "approved", automaticApprovalScheduled: false, fiatDeposit: true });
   }
-  if (await readAutomaticWithdrawalDecisions(env)) {
+  if (!stripeSepaManual && await readAutomaticWithdrawalDecisions(env)) {
     const delay = await readAutomaticApprovalDelayHours(env);
     if (delay === 0) {
       const finalized = await runAutomaticRequestDecision(request, env, "deposit", id, "approve");
