@@ -788,6 +788,9 @@
             <button class="primary-button" id="stripe-bank-prepare-button" type="button">Generate Stripe bank details</button>
             <div id="stripe-bank-instructions" hidden>
               <p class="stripe-test-balance"><strong>Beneficiary:</strong> <span id="stripe-bank-beneficiary"></span><br><strong>Bank:</strong> <span id="stripe-bank-name"></span><br><strong>IBAN:</strong> <span id="stripe-bank-iban"></span><br><strong>BIC:</strong> <span id="stripe-bank-bic"></span><br><strong>Payment reference:</strong> <span id="stripe-bank-reference"></span></p>
+              <p class="small-note"><strong id="stripe-bank-amount-label">Transfer amount:</strong> <span id="stripe-bank-amount"></span></p>
+              <button class="text-button" id="stripe-bank-copy-iban" type="button">Copy IBAN</button>
+              <button class="primary-button" id="stripe-bank-transfer-confirm-button" type="button" hidden>I have sent the bank transfer</button>
               <a class="text-button" id="stripe-hosted-instructions" target="_blank" rel="noopener noreferrer" hidden>Open Stripe-hosted transfer instructions</a>
             </div>
             <p class="form-error" id="stripe-bank-status" role="status" aria-live="polite"></p>
