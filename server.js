@@ -2497,7 +2497,7 @@ async function createStripeFiatIntent(request, env) {
   if (usdAmount < Number(minimums.deposit || 0)) return bad('The requested amount is below the minimum deposit.');
   const decimals = currency === 'ISK' ? 0 : 2, minorAmount = Math.round(roundedFiat * (decimals ? 100 : 1));
   if (minorAmount < 1) return bad('The amount is too small for this currency.');
-  const form = new URLSearchParams({ amount: String(minorAmount), currency: currency.toLowerCase(), 'automatic_payment_methods[enabled]': 'true', 'excluded_payment_method_types[0]': 'sepa_debit', 'metadata[user_id]': String(user.id), 'metadata[fiat_currency]': currency, 'metadata[fiat_amount]': roundedFiat.toFixed(2), 'metadata[usd_amount]': usdAmount.toFixed(2), 'metadata[fx_rate]': Number(fx.usdRate).toPrecision(12), 'metadata[fx_date]': String(fx.date || '') });
+  const form = new URLSearchParams({ amount: String(minorAmount), currency: currency.toLowerCase(), 'automatic_payment_methods[enabled]': 'true', 'metadata[user_id]': String(user.id), 'metadata[fiat_currency]': currency, 'metadata[fiat_amount]': roundedFiat.toFixed(2), 'metadata[usd_amount]': usdAmount.toFixed(2), 'metadata[fx_rate]': Number(fx.usdRate).toPrecision(12), 'metadata[fx_date]': String(fx.date || '') });
   const response = await fetch('https://api.stripe.com/v1/payment_intents', { method: 'POST', headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/x-www-form-urlencoded' }, body: form, signal: AbortSignal.timeout(15000) });
   const intent = await response.json().catch(() => ({}));
   if (!response.ok || !intent.client_secret) return Response.json({ error: intent.error?.message || 'Unable to start secure payment.' }, { status: 502 });
@@ -2515,7 +2515,7 @@ async function confirmStripeFiatPayment(request, env) {
   const meta = intent.metadata || {}, currency = String(meta.fiat_currency || '').toUpperCase(), fiatAmount = Number(meta.fiat_amount), usdtAmount = Number(meta.usd_amount), fxRate = Number(meta.fx_rate);
   const decimals = currency === 'ISK' ? 0 : 2, expectedMinor = Math.round(fiatAmount * (decimals ? 100 : 1));
   if (intent.status !== 'succeeded' || String(meta.user_id) !== String(user.id) || !SUPPORTED_FIAT_CURRENCIES.includes(currency) || intent.currency !== currency.toLowerCase() || Number(intent.amount_received || intent.amount) !== expectedMinor || !(fiatAmount >= 1 && fiatAmount <= 10000) || !(usdtAmount > 0) || !(fxRate > 0)) return Response.json({ error: 'Payment has not been verified as completed for this account.' }, { status: 409 });
-  const txReference = 'STRIPE_SEPA_' + intent.id;
+  const txReference = 'STRIPE_' + intent.id;
   await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS deposits_stripe_tx_unique ON deposits(tx_reference) WHERE net = 'STRIPE'").run();
   const existing = await env.DB.prepare('SELECT id, status FROM deposits WHERE user_id = ? AND tx_reference = ? LIMIT 1').bind(user.id, txReference).first();
   if (existing) return Response.json({ ok: true, status: existing.status, fiatCurrency: currency, fiatAmount, usdtAmount, alreadyRecorded: true });
