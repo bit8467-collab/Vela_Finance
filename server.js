@@ -4629,17 +4629,41 @@ async function runAutomaticRequestDecision(request, env, kind, id, action, txRef
   const internalRequest = new Request(request.url, { method: "POST", headers, body: JSON.stringify({ kind, id, action, txReference }) });
   return await reviewTransaction(internalRequest, env);
 }
+async function verifyStripeDepositFromProvider(deposit, env) {
+  const secret = String(process.env.STRIPE_SECRET_KEY || "").trim();
+  const match = /^STRIPE_(pi_[A-Za-z0-9]+)$/.exec(String(deposit?.tx_reference || ""));
+  if (!secret || !match) return false;
+  try {
+    const response = await fetch("https://api.stripe.com/v1/payment_intents/" + encodeURIComponent(match[1]), { headers: { Authorization: "Bearer " + secret }, signal: AbortSignal.timeout(15000) });
+    if (!response.ok) { console.warn("Stripe admin verification failed:", response.status); return false; }
+    const intent = await response.json().catch(() => ({}));
+    if (String(intent.id) !== match[1] || intent.status !== "succeeded" || String(intent.metadata?.user_id) !== String(deposit.user_id) || intent.metadata?.payment_flow !== "stripe_bank_transfer") return false;
+    await saveStripeBankTransferDeposit(intent, env);
+    const confirmed = await env.DB.prepare("SELECT net, transfer_status FROM deposits WHERE id = ? AND status = 'pending'").bind(deposit.id).first();
+    return confirmed?.net === "STRIPE" && confirmed.transfer_status === "received";
+  } catch (error) {
+    console.warn("Stripe admin verification unavailable:", error?.message || error);
+    return false;
+  }
+}
+
 async function markDepositReceived(request, env) {
   const actor = await privilegedAdminActor(request, env);
   if (!actor) return Response.json({ error: "Permessi admin richiesti." }, { status: 403 });
   const body = await request.json().catch(() => ({}));
   const id = Number(body.id);
   if (!Number.isInteger(id) || id < 1) return bad("Richiesta di deposito non valida.");
-  const pendingDeposit = await env.DB.prepare("SELECT net, fiat_amount, transfer_status FROM deposits WHERE id = ? AND status = 'pending'").bind(id).first();
-  if (pendingDeposit?.net === 'STRIPE' && pendingDeposit.transfer_status !== 'received') return Response.json({ error: 'Stripe has not confirmed receipt of this bank transfer yet.' }, { status: 409 });
+  const pendingDeposit = await env.DB.prepare("SELECT id, user_id, tx_reference, net, fiat_amount, transfer_status FROM deposits WHERE id = ? AND status = 'pending'").bind(id).first();
+  let stripeAlreadyReceived = pendingDeposit?.net === "STRIPE" && pendingDeposit.transfer_status === "received";
+  if (pendingDeposit?.net === "STRIPE" && !stripeAlreadyReceived) {
+    stripeAlreadyReceived = await verifyStripeDepositFromProvider(pendingDeposit, env);
+    if (!stripeAlreadyReceived) return Response.json({ error: 'Stripe has not confirmed receipt of this bank transfer yet.' }, { status: 409 });
+  }
   const fiatDeposit = pendingDeposit?.net === "SEPA" && Number(pendingDeposit?.fiat_amount) > 0;
-  const result = await env.DB.prepare("UPDATE deposits SET transfer_status = 'received' WHERE id = ? AND status = 'pending' AND transfer_status != 'received'").bind(id).run();
-  if (!result.meta?.changes) return bad("Il deposito non è più in attesa o è già stato contrassegnato come ricevuto.");
+  if (!stripeAlreadyReceived) {
+    const result = await env.DB.prepare("UPDATE deposits SET transfer_status = 'received' WHERE id = ? AND status = 'pending' AND transfer_status != 'received'").bind(id).run();
+    if (!result.meta?.changes) return bad("Il deposito non è più in attesa o è già stato contrassegnato come ricevuto.");
+  }
   if (fiatDeposit) {
     const finalized = await runAutomaticRequestDecision(request, env, "deposit", id, "approve");
     if (!finalized.ok) return finalized;
@@ -4726,7 +4750,7 @@ async function reviewTransaction(request, env, internalAutomatic = false) {
   let transactionReference = "";
 
   if (kind === "deposit") {
-    const dep = await env.DB.prepare("SELECT * FROM deposits WHERE id = ?").bind(id).first();
+    let dep = await env.DB.prepare("SELECT * FROM deposits WHERE id = ?").bind(id).first();
     if (!dep) return bad("Deposito non trovato.");
     if (dep.status !== "pending") return bad("Questa richiesta è già stata esaminata.");
     userId = dep.user_id;
@@ -4734,7 +4758,11 @@ async function reviewTransaction(request, env, internalAutomatic = false) {
     net = dep.net;
 
     if (action === "approve") {
-      if (dep.transfer_status !== "received") return bad("Conferma prima la ricezione del trasferimento nel Payment desk.");
+      if (dep.net === "STRIPE" && dep.transfer_status !== "received") {
+        if (!(await verifyStripeDepositFromProvider(dep, env))) return bad("Stripe has not confirmed receipt of this bank transfer yet.");
+        dep = await env.DB.prepare("SELECT * FROM deposits WHERE id = ? AND status = 'pending'").bind(id).first();
+      }
+      if (!dep || dep.transfer_status !== "received") return bad("Conferma prima la ricezione del trasferimento nel Payment desk.");
       let packageTier = null, packageTarget = null;
       if (dep.purpose === "promoter-package") {
         packageTier = PROMOTER_PACKAGE_TIERS[dep.package_id] || null;
