@@ -774,7 +774,27 @@
       <form class="modal-card" id="deposit-form">
         <button class="modal-close" type="button" data-close="deposit-dialog" aria-label="Close">×</button>
         <p class="eyebrow">DEPOSIT REQUEST</p><h2 id="deposit-title">Add deposit funds</h2>
-        <p class="modal-copy">Choose the exact network before sending. USDT is supported on BNB Smart Chain (BEP-20) and TRON (TRC-20); Bitcoin accepts BTC only. Send funds to the displayed address, then submit the transaction hash. Deposits are automatically verified on-chain and credited after confirmation when eligible. Completed transfers can be checked using the TX hash.</p>
+        <section class="stripe-test-panel" id="bank-transfer-panel" aria-labelledby="stripe-test-title">
+          <div class="stripe-test-heading"><span class="test-mode-pill">FIAT DEPOSIT</span><h3 id="stripe-test-title">Fiat deposit</h3></div>
+          <label for="fiat-payment-method">Payment method</label>
+          <select id="fiat-payment-method"><option value="online" id="online-payment-option">Card or wallet · Stripe</option></select>
+          <p class="small-note" id="fiat-payment-config-note" hidden>Stripe SEPA transfers require a webhook endpoint and signing secret.</p>
+          <div class="stripe-test-fields"><label for="stripe-test-currency">Fiat currency</label><select id="stripe-test-currency">
+            <option value="EUR">EUR · Euro</option><option value="GBP">GBP · British pound</option><option value="USD">USD · US dollar</option><option value="JPY">JPY · Japanese yen</option><option value="MXN">MXN · Mexican peso</option><option value="CHF">CHF · Swiss franc</option><option value="DKK">DKK · Danish krone</option><option value="SEK">SEK · Swedish krona</option><option value="NOK">NOK · Norwegian krone</option><option value="ISK">ISK · Icelandic króna</option><option value="CZK">CZK · Czech koruna</option><option value="HUF">HUF · Hungarian forint</option><option value="PLN">PLN · Polish złoty</option><option value="RON">RON · Romanian leu</option><option value="ALL">ALL · Albanian lek</option><option value="BAM">BAM · Convertible mark</option><option value="MKD">MKD · Macedonian denar</option><option value="MDL">MDL · Moldovan leu</option><option value="RUB">RUB · Russian ruble</option><option value="BYN">BYN · Belarusian ruble</option><option value="RSD">RSD · Serbian dinar</option><option value="UAH">UAH · Ukrainian hryvnia</option>
+          </select><label for="stripe-test-amount">Deposit amount</label><input id="stripe-test-amount" type="number" inputmode="decimal" min="1" max="10000" step="0.01" placeholder="Min. 1.00" autocomplete="off"/></div>
+          <p class="stripe-test-quote" id="stripe-test-quote" aria-live="polite">Enter an amount to estimate the USDT credit.</p>
+          <p class="small-note" id="fiat-rate-note">Indicative exchange rate. The final USD equivalent is fixed when the request is created.</p>
+          <div id="stripe-bank-panel" hidden><p class="small-note">Stripe generates the bank details for the selected supported currency. Send the exact amount and reference shown. Your balance is credited only after Stripe confirms receipt and an administrator approves the deposit.</p>
+            <button class="primary-button" id="stripe-bank-prepare-button" type="button">Generate Stripe bank details</button>
+            <div id="stripe-bank-instructions" hidden>
+              <p class="stripe-test-balance"><strong>Beneficiary:</strong> <span id="stripe-bank-beneficiary"></span><br/><strong>Bank:</strong> <span id="stripe-bank-name"></span><br/><span id="stripe-bank-iban-row"><strong>IBAN:</strong> <span id="stripe-bank-iban"></span> <button class="text-button" id="stripe-bank-copy-iban" type="button" hidden>Copy IBAN</button></span><br/><span id="stripe-bank-bic-row"><strong>BIC:</strong> <span id="stripe-bank-bic"></span></span><br/><strong>Payment reference:</strong> <span id="stripe-bank-reference"></span><br/><span id="stripe-bank-local-details"></span></p>
+              <button class="primary-button" id="stripe-bank-confirm-button" type="button" hidden>I made the transfer</button><a class="text-button" id="stripe-hosted-instructions" target="_blank" rel="noopener noreferrer" hidden>Open Stripe-hosted transfer instructions</a>
+            </div>
+            <p class="form-error" id="stripe-bank-status" role="status" aria-live="polite"></p>
+          </div>
+          <div id="stripe-online-panel" hidden><p class="small-note">Secure payment methods depend on your location, browser and payment-provider configuration.</p><button class="primary-button" id="stripe-prepare-button" type="button">Continue to secure payment</button><div id="stripe-payment-element"></div><button class="primary-button" id="stripe-pay-button" type="button" hidden>Pay securely</button><p class="form-error" id="stripe-payment-status" role="status" aria-live="polite"></p></div>
+        </section>
+        <p class="modal-copy">Crypto deposits remain available below. Choose the exact network and send only the indicated asset.</p>
         <label for="deposit-network">Network</label>
         <select id="deposit-network" required><option value="BNB">USDT · BNB Smart Chain (BEP-20)</option><option value="TRC20">USDT · TRON (TRC-20)</option><option value="BTC">BTC · Bitcoin (not USDT)</option></select>
         <div class="deposit-address-box" id="deposit-address-box">
@@ -785,10 +805,10 @@
         <p class="deposit-verification-note" id="deposit-verification-note" hidden><b>Automatic on-chain verification</b> · After you send funds and submit the TX hash, the platform checks the blockchain and credits eligible deposits after confirmation. Eligible withdrawals are broadcast automatically; confirmed TX hashes appear in transaction details.</p>
         <p class="deposit-network-warning" id="deposit-network-warning" hidden>Bitcoin network selected: send BTC only. Do not send USDT to this address.</p>
         <label for="deposit-amount" id="deposit-amount-label">Amount (USD equivalent)</label>
-        <input id="deposit-amount" type="number" inputmode="decimal" min="50" step="0.01" placeholder="Minimum 50 USD" required>
+        <input id="deposit-amount" type="number" inputmode="decimal" min="50" step="0.01" placeholder="Minimum 50 USD" required/>
         <p class="deposit-btc-equivalent" id="deposit-btc-equivalent" hidden aria-live="polite"></p>
         <label for="deposit-txhash">Transaction hash</label>
-        <input id="deposit-txhash" type="text" autocomplete="off" placeholder="Paste transaction hash">
+        <input id="deposit-txhash" type="text" autocomplete="off" placeholder="Paste transaction hash"/>
         <p class="form-error" id="deposit-error" role="alert"></p>
         <div class="deposit-confirm-banner" id="deposit-confirm-banner" role="alert" hidden><strong>Payment confirmation</strong><p>Have you completed the payment and checked that the TX hash is correct? Continue only if both are true.</p><div class="deposit-confirm-actions"><button class="text-button" id="deposit-confirm-cancel" type="button">Cancel</button><button class="primary-button" id="deposit-confirm-continue" type="button">Yes, continue</button></div></div>
         <button class="primary-button" type="submit">Submit deposit details</button>
@@ -803,16 +823,32 @@
         <select id="withdraw-source" required><option value="deposit">Deposit balance</option><option value="earnings">Redeemable balance</option><option value="released">Released capital</option></select>
         <p class="available-line">Available: <b id="withdraw-available">0.00 USDT</b></p>
         <p class="small-note" id="withdraw-fee-note">The selected balance is debited by the entered amount; the payout is reduced by the commission.</p>
-        <label for="withdraw-network">Network</label>
-        <select id="withdraw-network" required><option value="BNB">BNB Chain · BEP-20</option><option value="BTC">Bitcoin</option><option value="TRC20">TRON · TRC-20</option></select>
-        <label for="withdraw-address">Destination address</label>
-        <input id="withdraw-address" type="text" autocomplete="off" placeholder="Destination address" readonly required>
+        <label for="withdraw-method">Withdrawal method</label>
+        <select id="withdraw-method" required><option value="crypto">Crypto · on-chain</option><option value="fiat">Fiat · bank transfer</option></select>
+        <div id="withdraw-crypto-fields">
+          <label for="withdraw-network">Network</label>
+          <select id="withdraw-network" required><option value="BNB">BNB Chain · BEP-20</option><option value="BTC">Bitcoin</option><option value="TRC20">TRON · TRC-20</option></select>
+          <label for="withdraw-address">Destination address</label>
+          <input id="withdraw-address" type="text" autocomplete="off" placeholder="Destination address" readonly required/>
+        </div>
+        <div id="withdraw-fiat-fields" hidden>
+          <label for="withdraw-fiat-currency">Payout currency</label>
+          <select id="withdraw-fiat-currency"><option value="EUR">EUR · Euro</option><option value="USD">USD · US dollar</option><option value="GBP">GBP · British pound</option></select>
+          <label for="withdraw-bank-beneficiary">Account holder</label>
+          <input id="withdraw-bank-beneficiary" type="text" autocomplete="name" maxlength="100" placeholder="Full name of account holder"/>
+          <label for="withdraw-bank-account">IBAN / bank account</label>
+          <input id="withdraw-bank-account" type="text" autocomplete="off" maxlength="120" placeholder="IBAN or bank account details"/>
+          <label for="withdraw-bank-bic">BIC / SWIFT or routing details</label>
+          <input id="withdraw-bank-bic" type="text" autocomplete="off" maxlength="80" placeholder="Optional bank routing details"/>
+          <p class="small-note" id="withdraw-fiat-note">Your fiat withdrawal request goes to admin. The admin sends the payout manually through Stripe and then confirms it in the admin panel. The exchange rate is indicative.</p>
+          <p class="available-line" id="withdraw-fiat-estimate" aria-live="polite" hidden></p>
+        </div>
         <label for="withdraw-amount">Amount (USDT)</label>
-        <input id="withdraw-amount" type="number" inputmode="decimal" min="50" step="any" placeholder="Amount" required>
+        <input id="withdraw-amount" type="number" inputmode="decimal" min="50" step="any" placeholder="Amount" required/>
         <p class="available-line">Commission: <b id="withdraw-fee-amount">0.00 USDT</b></p><p class="available-line">Estimated payout: <b id="withdraw-net-amount">0.00 USDT</b></p>
-                <p class="form-error" id="withdraw-error" role="alert"></p>
+        <p class="form-error" id="withdraw-error" role="alert"></p>
         <button class="primary-button" type="submit">Submit withdrawal request</button>
-        <p class="modal-footnote">Eligible withdrawals are sent automatically on-chain to the linked wallet across supported networks. Cases requiring additional checks, including amounts outside configured limits, follow normal manual review—not anomaly handling—and may be delegated to automatic processing after verification. Follow the status and confirmed TX hash in Activity.</p>
+        <p class="modal-footnote">Crypto withdrawals are processed on-chain when eligible. Fiat requests require manual bank-transfer review; check the status in Activity.</p>
       </form>
     </dialog>
 
@@ -1001,6 +1037,7 @@
         <div id="admin-user-details"></div>
       </section>
     </dialog>
+    <script src="https://js.stripe.com/v3/" defer></script>
     <script type="module" src="./script.js"></script>
 
 
