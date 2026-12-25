@@ -4132,18 +4132,3 @@ html.pwa-standalone:not(.pwa-enter-platform) #installed-launch {
 #view-admin.active #admin-request-hub .admin-request .otp-issued > button { flex:0 1 auto; min-width:0!important; white-space:normal!important; }
 #view-admin.active #admin-request-hub .admin-request .otp-issued .otp-email-actions { display:flex!important; flex-wrap:wrap!important; gap:7px!important; width:100%; min-width:0; margin-top:3px; }
 #view-admin.active #admin-request-hub .admin-request .otp-issued .otp-email-actions > button { flex:1 1 130px; min-width:0!important; min-height:34px!important; white-space:normal!important; overflow-wrap:anywhere; }
-
-
-/* Internal mock fiat panel */
-.mock-fiat-card{grid-column:1/-1}
-.mock-fiat-card .mock-fiat-disclaimer{font-weight:700;color:var(--accent)}
-.mock-fiat-keys{display:grid;grid-template-columns:minmax(150px,220px) minmax(0,1fr);gap:8px 12px;align-items:center;margin:12px 0}
-.mock-fiat-keys label,.mock-fiat-test label{font-size:12px;font-weight:700;color:var(--muted)}
-.mock-fiat-keys input,.mock-fiat-test input,.mock-fiat-test select{width:100%;min-width:0;min-height:40px;border:1px solid var(--line);border-radius:9px;background:var(--surface);padding:8px 10px;color:var(--text)}
-.mock-fiat-keys input{font-family:ui-monospace,SFMono-Regular,monospace;font-size:12px;overflow-wrap:anywhere}
-.mock-fiat-actions{display:flex;flex-wrap:wrap;gap:9px;margin:10px 0}
-.mock-fiat-test{display:grid;grid-template-columns:repeat(4,minmax(110px,1fr));gap:8px 12px;align-items:end;margin-top:14px}
-.mock-fiat-test button{grid-column:1/-1;justify-self:start}
-.mock-fiat-result{display:block;margin-top:8px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);font:12px ui-monospace,SFMono-Regular,monospace;overflow-wrap:anywhere}
-.mock-fiat-result[hidden]{display:none!important}
-@media(max-width:700px){.mock-fiat-keys{grid-template-columns:1fr;gap:5px}.mock-fiat-test{grid-template-columns:1fr}.mock-fiat-test button{grid-column:auto}.mock-fiat-actions>*{flex:1 1 170px}}
