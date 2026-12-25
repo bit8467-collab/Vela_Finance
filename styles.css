@@ -4132,25 +4132,3 @@ html.pwa-standalone:not(.pwa-enter-platform) #installed-launch {
 #view-admin.active #admin-request-hub .admin-request .otp-issued > button { flex:0 1 auto; min-width:0!important; white-space:normal!important; }
 #view-admin.active #admin-request-hub .admin-request .otp-issued .otp-email-actions { display:flex!important; flex-wrap:wrap!important; gap:7px!important; width:100%; min-width:0; margin-top:3px; }
 #view-admin.active #admin-request-hub .admin-request .otp-issued .otp-email-actions > button { flex:1 1 130px; min-width:0!important; min-height:34px!important; white-space:normal!important; overflow-wrap:anywhere; }
-
-/* Isolated fiat test checkout */
-.stripe-test-panel { margin:18px 0 20px; padding:16px; border:1px solid color-mix(in srgb,var(--accent) 42%,var(--line)); border-radius:16px; background:color-mix(in srgb,var(--accent) 6%,var(--surface-2)); }
-.stripe-test-heading { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:8px; }
-.stripe-test-heading h3 { margin:0; font-size:1rem; color:var(--text); }
-.test-mode-pill { display:inline-flex; padding:4px 8px; border:1px solid var(--accent); border-radius:999px; color:var(--accent); font-size:.68rem; font-weight:800; letter-spacing:.07em; }
-.stripe-test-panel .small-note { margin:8px 0 14px; line-height:1.45; }
-.stripe-test-fields { display:grid; grid-template-columns:1fr; gap:7px; }
-.stripe-test-fields label { margin-top:4px; color:var(--muted); font-size:.82rem; }
-.stripe-test-fields input,.stripe-test-fields select { width:100%; min-height:42px; }
-.stripe-test-quote,.stripe-test-balance { margin:10px 0; color:var(--text); font-size:.9rem; font-weight:650; line-height:1.45; }
-.stripe-test-panel #stripe-test-pay,.stripe-test-panel #stripe-prepare-button,.stripe-test-panel #stripe-pay-button { width:100%; margin-top:8px; }
-#fiat-payment-config-note { margin:4px 0 12px; }
-#stripe-payment-element { margin:14px 0; }
-#stripe-test-status,#stripe-payment-status { min-height:0; margin-bottom:0; }
-#stripe-online-panel[hidden],#stripe-pay-button[hidden],#stripe-prepare-button[hidden] { display:none; }
-#fiat-payment-method { width:100%; min-height:42px; margin:6px 0 12px; }
-
-/* Fiat bank payout form */
-#withdraw-fiat-fields[hidden],#withdraw-crypto-fields[hidden]{display:none!important}
-#withdraw-fiat-fields{display:grid;gap:8px;margin:8px 0}
-#withdraw-fiat-estimate{line-height:1.5}
