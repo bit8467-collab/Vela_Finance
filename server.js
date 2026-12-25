@@ -295,7 +295,7 @@ async function electricityQuote(now, selectedMarket = "DE-LU") {
   for (let i = 0; i < body.unix_seconds.length; i += 1) {
     const timestamp = Number(body.unix_seconds[i]) * 1000;
     const price = Number(body.price[i]);
-    if (Number.isFinite(timestamp) && timestamp <= now && Number.isFinite(price) && timestamp > latest) latest = timestamp;
+    if (Number.isFinite(timestamp) && timestamp <= now && Number.isFinite(price) && price > 0 && timestamp > latest) latest = timestamp;
   }
   if (latest < 0) return null;
   const index = body.unix_seconds.findIndex((timestamp) => Number(timestamp) * 1000 === latest);
@@ -1655,6 +1655,7 @@ const workerHandler = {
       if (method === "POST" && pathName === "/api/admin/payment-minimums") return await saveAdminPaymentMinimums(request, env);
       if (method === "GET" && pathName === "/api/admin/payment-settings") return await getAdminPaymentSettings(request, env);
       if (method === "POST" && pathName === "/api/admin/payment-settings") return await saveAdminPaymentSettings(request, env);
+      if ((method === "GET" || method === "POST") && pathName === "/api/admin/mock-fiat") return await adminMockFiatApi(request, env);
       if (method === "GET" && pathName === "/api/admin/commission-settings") return await getAdminCommissionSettings(request, env);
       if (method === "POST" && pathName === "/api/admin/commission-settings") return await saveAdminCommissionSettings(request, env);
       if (method === "POST" && pathName === "/api/admin/market-plans/sync") return await adminSyncAllMarketPlans(request, env);
@@ -4245,6 +4246,50 @@ async function saveAdminPaymentSettings(request, env) {
   const settings = { ok: true, automaticWithdrawalDecisions: await readAutomaticWithdrawalDecisions(env), automaticApprovalDelayHours: await readAutomaticApprovalDelayHours(env) };
   if (hasDelay && settings.automaticWithdrawalDecisions) void processScheduledAutomaticApprovals(env).catch(error => console.error("Scheduled approval worker failed:", error));
   return Response.json(settings);
+}
+const MOCK_FIAT_CONFIG_KEYS = Object.freeze({ enabled: "admin_mock_fiat_enabled", publicKey: "admin_mock_fiat_public_key", secretKey: "admin_mock_fiat_secret_key" });
+async function readMockFiatSettings(env) {
+  const keys = Object.values(MOCK_FIAT_CONFIG_KEYS);
+  const rows = await env.DB.prepare("SELECT config_key, config_value FROM platform_config WHERE config_key IN (?, ?, ?)").bind(...keys).all();
+  const values = new Map((rows.results || []).map(row => [row.config_key, row.config_value]));
+  return {
+    enabled: values.get(MOCK_FIAT_CONFIG_KEYS.enabled) === "1",
+    publicKey: String(values.get(MOCK_FIAT_CONFIG_KEYS.publicKey) || ""),
+    secretKey: String(values.get(MOCK_FIAT_CONFIG_KEYS.secretKey) || ""),
+  };
+}
+async function adminMockFiatApi(request, env) {
+  if (!(await privilegedAdminActor(request, env))) return Response.json({ error: "Administrator permission required." }, { status: 403 });
+  if (request.method === "GET") return Response.json(await readMockFiatSettings(env));
+  const body = await request.json().catch(() => ({}));
+  const action = String(body.action || "");
+  if (action === "generate") {
+    const publicKey = "vela_mock_pub_" + makeToken();
+    const secretKey = "vela_mock_secret_" + makeToken();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO platform_config(config_key, config_value) VALUES(?, ?) ON CONFLICT(config_key) DO UPDATE SET config_value = excluded.config_value").bind(MOCK_FIAT_CONFIG_KEYS.enabled, "0"),
+      env.DB.prepare("INSERT INTO platform_config(config_key, config_value) VALUES(?, ?) ON CONFLICT(config_key) DO UPDATE SET config_value = excluded.config_value").bind(MOCK_FIAT_CONFIG_KEYS.publicKey, publicKey),
+      env.DB.prepare("INSERT INTO platform_config(config_key, config_value) VALUES(?, ?) ON CONFLICT(config_key) DO UPDATE SET config_value = excluded.config_value").bind(MOCK_FIAT_CONFIG_KEYS.secretKey, secretKey),
+    ]);
+    return Response.json({ enabled: false, publicKey, secretKey });
+  }
+  if (action === "toggle") {
+    if (typeof body.enabled !== "boolean") return bad("Invalid mock mode setting.");
+    const current = await readMockFiatSettings(env);
+    if (body.enabled && (!current.publicKey || !current.secretKey)) return bad("Generate mock keys before enabling test mode.");
+    await env.DB.prepare("INSERT INTO platform_config(config_key, config_value) VALUES(?, ?) ON CONFLICT(config_key) DO UPDATE SET config_value = excluded.config_value").bind(MOCK_FIAT_CONFIG_KEYS.enabled, body.enabled ? "1" : "0").run();
+    return Response.json({ ...current, enabled: body.enabled });
+  }
+  if (action === "simulate") {
+    const settings = await readMockFiatSettings(env);
+    if (!settings.enabled || !settings.publicKey || !settings.secretKey) return bad("Mock simulator is disabled.");
+    const amount = Number(body.amount), currency = String(body.currency || "").toUpperCase(), outcome = String(body.outcome || "");
+    if (!Number.isFinite(amount) || amount < 0.01 || amount > 1000000) return bad("Enter a valid test amount.");
+    if (!["EUR", "USD"].includes(currency)) return bad("Choose EUR or USD.");
+    if (!["succeeded", "declined", "pending"].includes(outcome)) return bad("Invalid simulated result.");
+    return Response.json({ testOnly: true, realPayment: false, transactionId: "mock_tx_" + makeToken().slice(0, 18), amount: Number(amount.toFixed(2)), currency, status: outcome });
+  }
+  return bad("Invalid mock simulator action.");
 }
 async function getAdminCommissionSettings(request, env) {
   if (!(await privilegedAdminActor(request, env))) return Response.json({ error: "Permessi admin richiesti." }, { status: 403 });
